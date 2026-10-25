@@ -21,6 +21,11 @@ import org.apache.kafka.common.utils.internals.BufferSupplier;
 import org.apache.kafka.common.utils.internals.ByteBufferOutputStream;
 import org.apache.kafka.common.utils.internals.CloseableIterator;
 
+import java.nio.ByteBuffer;
+import java.util.Iterator;
+import java.util.function.Consumer;
+import java.util.function.LongPredicate;
+
 /**
  * A mutable record batch is one that can be modified in place (without copying). This is used by the broker
  * to override certain fields in the batch before appending it to the log.
@@ -75,4 +80,19 @@ public interface MutableRecordBatch extends RecordBatch {
      * @return The closeable iterator
      */
     CloseableIterator<Record> skipKeyValueIterator(BufferSupplier bufferSupplier, int maxRecordBodySize);
+
+    /**
+     * Iterate records, passing selected non-empty keys to the consumer in reusable chunks.
+     * Both callbacks run only for non-empty keys during {@link Iterator#next()} for the current record.
+     * Chunks must not be retained.
+     *
+     * Returned records guarantee only metadata access. The record body size limit follows
+     * {@link #streamingIterator(BufferSupplier, int)}.
+     *
+     * @return The closeable iterator
+     */
+    CloseableIterator<Record> skipValueIterator(BufferSupplier bufferSupplier,
+                                               int maxRecordBodySize,
+                                               LongPredicate keyFilter,
+                                               Consumer<ByteBuffer> keyConsumer);
 }

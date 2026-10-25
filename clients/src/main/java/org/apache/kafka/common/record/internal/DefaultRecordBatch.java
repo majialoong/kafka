@@ -39,6 +39,8 @@ import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.OptionalLong;
+import java.util.function.Consumer;
+import java.util.function.LongPredicate;
 
 import static org.apache.kafka.common.record.internal.Records.LOG_OVERHEAD;
 
@@ -135,6 +137,7 @@ public class DefaultRecordBatch extends AbstractRecordBatch implements MutableRe
     private static final int CONTROL_FLAG_MASK = 0x20;
     private static final byte DELETE_HORIZON_FLAG_MASK = 0x40;
     private static final byte TIMESTAMP_TYPE_MASK = 0x08;
+    private static final int KEY_CHUNK_SIZE = 4 * 1024;
 
     private final ByteBuffer buffer;
 
@@ -371,6 +374,67 @@ public class DefaultRecordBatch extends AbstractRecordBatch implements MutableRe
             return compressedIterator(bufferSupplier, false, maxRecordBodySize);
         else
             return uncompressedIterator();
+    }
+
+    /**
+     * Scan compressed keys without materializing record bodies; reuse key slices for uncompressed records.
+     */
+    @Override
+    public CloseableIterator<Record> skipValueIterator(BufferSupplier bufferSupplier,
+                                                      int maxRecordBodySize,
+                                                      LongPredicate keyFilter,
+                                                      Consumer<ByteBuffer> keyConsumer) {
+        Objects.requireNonNull(keyFilter, "keyFilter");
+        Objects.requireNonNull(keyConsumer, "keyConsumer");
+        if (count() == 0)
+            return CloseableIterator.wrap(Collections.emptyIterator());
+
+        if (!isCompressed())
+            return super.skipValueIterator(bufferSupplier, maxRecordBodySize, keyFilter, keyConsumer);
+
+        ByteBuffer keyChunk = bufferSupplier.get(KEY_CHUNK_SIZE);
+        boolean success = false;
+        try {
+            if (!keyChunk.hasArray() || keyChunk.capacity() < KEY_CHUNK_SIZE)
+                throw new IllegalArgumentException("Key chunk must have at least " + KEY_CHUNK_SIZE + " bytes and be backed by an array");
+            InputStream inputStream = recordInputStream(bufferSupplier);
+            try {
+                DefaultRecord.RecordBodyInputStream body = new DefaultRecord.RecordBodyInputStream(inputStream);
+                CloseableIterator<Record> iterator = new StreamRecordIterator(inputStream) {
+                    private boolean closed;
+
+                    @Override
+                    protected Record doReadRecord(long baseOffset, long baseTimestamp, int baseSequence, Long logAppendTime) throws IOException {
+                        return DefaultRecord.readPartiallyFrom(body, baseOffset, baseTimestamp, baseSequence,
+                            logAppendTime, maxRecordBodySize, keyFilter, keyChunk, keyConsumer);
+                    }
+
+                    @Override
+                    public void close() {
+                        if (!closed) {
+                            closed = true;
+                            try {
+                                super.close();
+                            } finally {
+                                bufferSupplier.release(keyChunk);
+                            }
+                        }
+                    }
+                };
+                success = true;
+                return iterator;
+            } catch (RuntimeException | Error e) {
+                try {
+                    inputStream.close();
+                } catch (IOException closeException) {
+                    e.addSuppressed(closeException);
+                }
+                throw e;
+            }
+        } finally {
+            if (!success)
+                bufferSupplier.release(keyChunk);
+        }
     }
 
     @Override

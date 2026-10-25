@@ -27,18 +27,117 @@ import org.apache.kafka.common.utils.internals.CloseableIterator;
 import org.apache.kafka.common.utils.internals.SingleByteBufferOutputStream;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.stream.Stream;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 
 public class AbstractLegacyRecordBatchTest {
+
+    private static Stream<Arguments> legacyFormats() {
+        return Stream.of(RecordBatch.MAGIC_VALUE_V0, RecordBatch.MAGIC_VALUE_V1)
+            .flatMap(magic -> Stream.of(CompressionType.NONE, CompressionType.GZIP)
+                .map(compression -> Arguments.of(magic, compression)));
+    }
+
+    @ParameterizedTest
+    @MethodSource("legacyFormats")
+    public void testSkipValueIteratorMatchesFullDecodeAndFiltersCurrentKey(byte magic, CompressionType compressionType) {
+        long baseOffset = 37L;
+        long filteredOffset = baseOffset + 3;
+        MemoryRecords records = MemoryRecords.withRecords(magic, baseOffset,
+            Compression.of(compressionType).build(), TimestampType.CREATE_TIME,
+            new SimpleRecord(1L, "first".getBytes(), "value".getBytes()),
+            new SimpleRecord(2L, null, "value".getBytes()),
+            new SimpleRecord(3L, new byte[0], new byte[0]),
+            new SimpleRecord(4L, "filtered".getBytes(), "value".getBytes()),
+            new SimpleRecord(5L, "last".getBytes(), null));
+        List<Long> evaluatedOffsets = new ArrayList<>();
+        List<byte[]> consumedKeys = new ArrayList<>();
+        long expectedOffset = baseOffset;
+
+        try (BufferSupplier supplier = BufferSupplier.create()) {
+            for (MutableRecordBatch batch : records.batches()) {
+                try (CloseableIterator<Record> full = batch.streamingIterator(supplier, Records.SOFT_MAX_ARRAY_LENGTH);
+                     CloseableIterator<Record> scanned = batch.skipValueIterator(supplier, Records.SOFT_MAX_ARRAY_LENGTH,
+                         offset -> {
+                             evaluatedOffsets.add(offset);
+                             return offset != filteredOffset;
+                         }, chunk -> {
+                             byte[] key = new byte[chunk.remaining()];
+                             chunk.get(key);
+                             consumedKeys.add(key);
+                         })) {
+                    while (full.hasNext()) {
+                        int evaluationsBefore = evaluatedOffsets.size();
+                        int keysBefore = consumedKeys.size();
+                        assertTrue(scanned.hasNext());
+                        assertTrue(scanned.hasNext());
+                        assertEquals(evaluationsBefore, evaluatedOffsets.size());
+                        assertEquals(keysBefore, consumedKeys.size());
+
+                        Record expected = full.next();
+                        Record actual = scanned.next();
+                        assertEquals(expectedOffset++, actual.offset());
+                        assertEquals(expected.offset(), actual.offset());
+                        assertEquals(expected.timestamp(), actual.timestamp());
+                        assertEquals(expected.sequence(), actual.sequence());
+                        assertEquals(expected.sizeInBytes(), actual.sizeInBytes());
+                        assertEquals(expected.hasKey(), actual.hasKey());
+                        assertEquals(expected.hasValue(), actual.hasValue());
+                        assertEquals(expected.key(), actual.key());
+                        assertEquals(expected.value(), actual.value());
+
+                        boolean nonEmptyKey = expected.keySize() > 0;
+                        assertEquals(evaluationsBefore + (nonEmptyKey ? 1 : 0), evaluatedOffsets.size());
+                        boolean selected = nonEmptyKey && expected.offset() != filteredOffset;
+                        assertEquals(keysBefore + (selected ? 1 : 0), consumedKeys.size());
+                        if (selected)
+                            assertArrayEquals(Utils.toArray(expected.key()), consumedKeys.get(keysBefore));
+                    }
+                    assertFalse(scanned.hasNext());
+                }
+            }
+        }
+        assertEquals(baseOffset + 5, expectedOffset);
+        assertEquals(List.of(baseOffset, filteredOffset, baseOffset + 4), evaluatedOffsets);
+        assertEquals(2, consumedKeys.size());
+    }
+
+    @Test
+    public void testSkipValueIteratorClosesUnderlyingIteratorWhenStoppedEarly() {
+        MemoryRecords records = MemoryRecords.withRecords(RecordBatch.MAGIC_VALUE_V1, 37L,
+            Compression.gzip().build(), TimestampType.CREATE_TIME,
+            new SimpleRecord(1L, "first".getBytes(), "value".getBytes()),
+            new SimpleRecord(2L, "last".getBytes(), "value".getBytes()));
+        MutableRecordBatch batch = spy(records.batches().iterator().next());
+        try (BufferSupplier supplier = BufferSupplier.create()) {
+            CloseableIterator<Record> full = spy(batch.streamingIterator(supplier, Records.SOFT_MAX_ARRAY_LENGTH));
+            doReturn(full).when(batch).streamingIterator(supplier, Records.SOFT_MAX_ARRAY_LENGTH);
+            try (CloseableIterator<Record> scanned = batch.skipValueIterator(supplier, Records.SOFT_MAX_ARRAY_LENGTH,
+                    offset -> true, chunk -> { })) {
+                assertNotNull(scanned.next());
+            }
+            verify(full).close();
+        }
+    }
 
     @Test
     public void testSetLastOffsetCompressed() {

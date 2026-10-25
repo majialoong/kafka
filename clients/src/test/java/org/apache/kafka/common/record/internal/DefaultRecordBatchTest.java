@@ -37,11 +37,15 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import java.io.ByteArrayInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
+import java.security.MessageDigest;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
@@ -50,17 +54,21 @@ import java.util.stream.Stream;
 
 import static org.apache.kafka.common.record.internal.DefaultRecordBatch.RECORDS_COUNT_OFFSET;
 import static org.apache.kafka.common.record.internal.DefaultRecordBatch.RECORDS_OFFSET;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertIterableEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
@@ -400,6 +408,278 @@ public class DefaultRecordBatchTest {
         try (CloseableIterator<Record> streamingIterator = batch.streamingIterator(BufferSupplier.create())) {
             TestUtils.checkEquals(streamingIterator, batch.iterator());
         }
+    }
+
+    @ParameterizedTest
+    @EnumSource(CompressionType.class)
+    public void testSkipValueIteratorMatchesFullDecode(CompressionType compressionType) throws Exception {
+        byte[] largeKey = new byte[64 * 1024 + 1];
+        byte[] largeValue = new byte[256 * 1024 + 3];
+        new Random(1).nextBytes(largeKey);
+        new Random(2).nextBytes(largeValue);
+        Header[] headers = {new RecordHeader("header".repeat(1024), largeValue), new RecordHeader("null", null)};
+        MemoryRecords records = MemoryRecords.withRecords(RecordBatch.MAGIC_VALUE_V2, 0L,
+            Compression.of(compressionType).build(), TimestampType.CREATE_TIME,
+            new SimpleRecord(1L, largeKey, largeValue, headers),
+            new SimpleRecord(2L, "key".getBytes(), null),
+            new SimpleRecord(3L, new byte[0], new byte[0]),
+            new SimpleRecord(4L, null, "value".getBytes()),
+            new SimpleRecord(5L, null, (byte[]) null));
+        DefaultRecordBatch batch = new DefaultRecordBatch(records.buffer());
+        MessageDigest digest = MessageDigest.getInstance("MD5");
+        try (BufferSupplier supplier = BufferSupplier.create();
+             CloseableIterator<Record> full = batch.streamingIterator(supplier);
+             CloseableIterator<Record> hashed = batch.skipValueIterator(supplier, Records.SOFT_MAX_ARRAY_LENGTH, offset -> true, digest::update)) {
+            while (full.hasNext()) {
+                assertTrue(hashed.hasNext());
+                Record expected = full.next();
+                digest.reset();
+                Record actual = hashed.next();
+                if (batch.isCompressed())
+                    assertInstanceOf(PartialDefaultRecord.class, actual);
+                else
+                    assertInstanceOf(DefaultRecord.class, actual);
+                assertEquals(expected.offset(), actual.offset());
+                assertEquals(expected.timestamp(), actual.timestamp());
+                assertEquals(expected.sequence(), actual.sequence());
+                assertEquals(expected.sizeInBytes(), actual.sizeInBytes());
+                assertEquals(expected.hasKey(), actual.hasKey());
+                assertEquals(expected.keySize(), actual.keySize());
+                assertEquals(expected.hasValue(), actual.hasValue());
+                assertEquals(expected.valueSize(), actual.valueSize());
+                MessageDigest expectedDigest = MessageDigest.getInstance("MD5");
+                if (expected.hasKey())
+                    expectedDigest.update(expected.key());
+                assertArrayEquals(expectedDigest.digest(), digest.digest());
+            }
+            assertFalse(hashed.hasNext());
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(CompressionType.class)
+    public void testSkipValueIteratorFiltersOnlyTheCurrentNonEmptyKey(CompressionType compressionType) throws Exception {
+        byte[] skippedKey = new byte[64 * 1024];
+        Arrays.fill(skippedKey, (byte) 7);
+        MemoryRecords records = MemoryRecords.withRecords(Compression.of(compressionType).build(),
+            new SimpleRecord("first".getBytes(), "value".getBytes()),
+            new SimpleRecord(skippedKey, "value".getBytes()),
+            new SimpleRecord(null, "value".getBytes()),
+            new SimpleRecord(new byte[0], "value".getBytes()),
+            new SimpleRecord("last".getBytes(), "value".getBytes()));
+        DefaultRecordBatch batch = new DefaultRecordBatch(records.buffer());
+        List<Long> evaluatedOffsets = new ArrayList<>();
+        List<List<Long>> expectedEvaluations = List.of(List.of(0L), List.of(0L, 1L), List.of(0L, 1L),
+            List.of(0L, 1L), List.of(0L, 1L, 4L));
+        MessageDigest digest = MessageDigest.getInstance("MD5");
+        List<Integer> chunkSizes = new ArrayList<>();
+        try (BufferSupplier supplier = BufferSupplier.create();
+             CloseableIterator<Record> iterator = batch.skipValueIterator(supplier, Records.SOFT_MAX_ARRAY_LENGTH, offset -> {
+                 evaluatedOffsets.add(offset);
+                 return offset != 1;
+             }, chunk -> {
+                 chunkSizes.add(chunk.remaining());
+                 digest.update(chunk);
+             })) {
+            for (int i = 0; i < 5; i++) {
+                List<Long> beforeHasNext = List.copyOf(evaluatedOffsets);
+                assertTrue(iterator.hasNext());
+                assertTrue(iterator.hasNext());
+                assertEquals(beforeHasNext, evaluatedOffsets);
+                digest.reset();
+                chunkSizes.clear();
+                Record record = iterator.next();
+                assertEquals(i, record.offset());
+                assertEquals(expectedEvaluations.get(i), evaluatedOffsets);
+                if (i == 1) {
+                    assertEquals(skippedKey.length, record.keySize());
+                } else if (i == 2) {
+                    assertFalse(record.hasKey());
+                } else if (i == 3) {
+                    assertTrue(record.hasKey());
+                    assertEquals(0, record.keySize());
+                }
+                byte[] expectedKey = i == 0 ? "first".getBytes() : i == 4 ? "last".getBytes() : new byte[0];
+                if (expectedKey.length == 0)
+                    assertTrue(chunkSizes.isEmpty());
+                assertArrayEquals(MessageDigest.getInstance("MD5").digest(expectedKey), digest.digest());
+            }
+            assertFalse(iterator.hasNext());
+            assertEquals(List.of(0L, 1L, 4L), evaluatedOffsets);
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = CompressionType.class, names = "NONE", mode = EnumSource.Mode.EXCLUDE)
+    public void testSkipValueIteratorClosesStreamWhenStoppedEarly(CompressionType compressionType) throws Exception {
+        MemoryRecords records = MemoryRecords.withRecords(Compression.of(compressionType).build(),
+            new SimpleRecord("key".getBytes(), "first".getBytes()),
+            new SimpleRecord("key".getBytes(), "second".getBytes()));
+        DefaultRecordBatch batch = spy(new DefaultRecordBatch(records.buffer()));
+        try (BufferSupplier supplier = BufferSupplier.create()) {
+            InputStream input = spy(batch.recordInputStream(supplier));
+            doReturn(input).when(batch).recordInputStream(supplier);
+            try (CloseableIterator<Record> iterator = batch.skipValueIterator(supplier, Records.SOFT_MAX_ARRAY_LENGTH, offset -> true, chunk -> { })) {
+                assertNotNull(iterator.next());
+            }
+            verify(input).close();
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(CompressionType.class)
+    public void testSkipValueIteratorValidatesBatchRecordCount(CompressionType compressionType) throws Exception {
+        MemoryRecords records = MemoryRecords.withRecords(Compression.of(compressionType).build(),
+            new SimpleRecord("key".getBytes(), "first".getBytes()),
+            new SimpleRecord("key".getBytes(), "second".getBytes()));
+        ByteBuffer buffer = records.buffer();
+        MessageDigest digest = MessageDigest.getInstance("MD5");
+        for (int count : new int[] {1, 3}) {
+            buffer.putInt(RECORDS_COUNT_OFFSET, count);
+            DefaultRecordBatch batch = new DefaultRecordBatch(buffer);
+            try (BufferSupplier supplier = BufferSupplier.create();
+                 CloseableIterator<Record> iterator = batch.skipValueIterator(supplier, Records.SOFT_MAX_ARRAY_LENGTH, offset -> true, digest::update)) {
+                assertThrows(InvalidRecordException.class, () -> Utils.toList(iterator));
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = CompressionType.class, names = "NONE", mode = EnumSource.Mode.EXCLUDE)
+    public void testSkipValueIteratorEnforcesRecordBodySizeLimit(CompressionType compressionType) throws Exception {
+        byte[] key = "key".getBytes();
+        byte[] value = new byte[1000];
+        MemoryRecords records = MemoryRecords.withRecords(Compression.of(compressionType).build(), new SimpleRecord(0L, key, value));
+        DefaultRecordBatch batch = new DefaultRecordBatch(records.buffer());
+        int bodySize = DefaultRecord.sizeOfBodyInBytes(0, 0L, key.length, value.length, Record.EMPTY_HEADERS);
+        MessageDigest digest = MessageDigest.getInstance("MD5");
+        try (BufferSupplier supplier = BufferSupplier.create()) {
+            try (CloseableIterator<Record> iterator = batch.skipValueIterator(supplier, bodySize, offset -> true, digest::update)) {
+                assertNotNull(iterator.next());
+                assertFalse(iterator.hasNext());
+            }
+            try (CloseableIterator<Record> iterator = batch.skipValueIterator(supplier, bodySize - 1, offset -> true, digest::update)) {
+                assertThrows(InvalidRecordException.class, iterator::next);
+            }
+        }
+    }
+
+    @Test
+    public void testSkipValueIteratorIgnoresRecordBodySizeLimitForUncompressedRecords() {
+        byte[] key = "key".getBytes();
+        byte[] value = new byte[1000];
+        MemoryRecords records = MemoryRecords.withRecords(Compression.NONE, new SimpleRecord(0L, key, value));
+        DefaultRecordBatch batch = new DefaultRecordBatch(records.buffer());
+        int bodySize = DefaultRecord.sizeOfBodyInBytes(0, 0L, key.length, value.length, Record.EMPTY_HEADERS);
+        List<byte[]> consumedKeys = new ArrayList<>();
+        try (CloseableIterator<Record> iterator = batch.skipValueIterator(BufferSupplier.NO_CACHING,
+                bodySize - 1, offset -> true, chunk -> consumedKeys.add(Utils.toArray(chunk)))) {
+            Record record = iterator.next();
+            assertInstanceOf(DefaultRecord.class, record);
+            assertEquals(ByteBuffer.wrap(key), record.key());
+            assertEquals(ByteBuffer.wrap(value), record.value());
+            assertFalse(iterator.hasNext());
+        }
+        assertEquals(1, consumedKeys.size());
+        assertArrayEquals(key, consumedKeys.get(0));
+    }
+
+    @Test
+    public void testSkipValueIteratorReusesKeyBufferAcrossIterators() {
+        MemoryRecords records = MemoryRecords.withRecords(Compression.gzip().build(),
+            new SimpleRecord("key".getBytes(), "value".getBytes()));
+        DefaultRecordBatch batch = new DefaultRecordBatch(records.buffer());
+        List<ByteBuffer> keyChunks = new ArrayList<>();
+        try (BufferSupplier supplier = BufferSupplier.create()) {
+            for (int i = 0; i < 2; i++) {
+                try (CloseableIterator<Record> iterator = batch.skipValueIterator(supplier,
+                        Records.SOFT_MAX_ARRAY_LENGTH, offset -> true, keyChunks::add)) {
+                    assertNotNull(iterator.next());
+                    assertFalse(iterator.hasNext());
+                }
+            }
+        }
+        assertEquals(2, keyChunks.size());
+        assertSame(keyChunks.get(0), keyChunks.get(1));
+    }
+
+    @Test
+    public void testSkipValueIteratorReturnsKeyBufferOnlyOnce() throws Exception {
+        MemoryRecords records = MemoryRecords.withRecords(Compression.gzip().build(),
+            new SimpleRecord("key".getBytes(), "value".getBytes()));
+        DefaultRecordBatch batch = spy(new DefaultRecordBatch(records.buffer()));
+        InputStream input = spy(batch.recordInputStream(BufferSupplier.NO_CACHING));
+        BufferSupplier supplier = mock(BufferSupplier.class);
+        ByteBuffer keyChunk = ByteBuffer.allocate(4 * 1024);
+        doReturn(keyChunk).when(supplier).get(4 * 1024);
+        doReturn(input).when(batch).recordInputStream(supplier);
+        CloseableIterator<Record> iterator = batch.skipValueIterator(supplier, Records.SOFT_MAX_ARRAY_LENGTH,
+            offset -> true, chunk -> { });
+        try {
+            assertNotNull(iterator.next());
+            iterator.close();
+            iterator.close();
+        } finally {
+            iterator.close();
+        }
+        verify(supplier).get(4 * 1024);
+        verify(supplier).release(keyChunk);
+        verify(input).close();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void testSkipValueIteratorCleansUpConstructionFailure(boolean streamCreationFails) throws Exception {
+        MemoryRecords records = MemoryRecords.withRecords(Compression.gzip().build(),
+            new SimpleRecord("key".getBytes(), "value".getBytes()));
+        records.buffer().putInt(RECORDS_COUNT_OFFSET, -1);
+        DefaultRecordBatch batch = spy(new DefaultRecordBatch(records.buffer()));
+        InputStream input = spy(new ByteArrayInputStream(new byte[0]));
+        BufferSupplier supplier = mock(BufferSupplier.class);
+        ByteBuffer keyChunk = ByteBuffer.allocate(4 * 1024);
+        doReturn(keyChunk).when(supplier).get(4 * 1024);
+        if (streamCreationFails) {
+            doThrow(new IllegalStateException("Stream creation failed")).when(batch).recordInputStream(supplier);
+            assertThrows(IllegalStateException.class, () -> batch.skipValueIterator(supplier,
+                Records.SOFT_MAX_ARRAY_LENGTH, offset -> true, chunk -> { }));
+        } else {
+            doReturn(input).when(batch).recordInputStream(supplier);
+            assertThrows(InvalidRecordException.class, () -> batch.skipValueIterator(supplier,
+                Records.SOFT_MAX_ARRAY_LENGTH, offset -> true, chunk -> { }));
+            verify(input).close();
+        }
+        verify(supplier).release(keyChunk);
+    }
+
+    @Test
+    public void testSkipValueIteratorReturnsUnsupportedKeyBuffer() {
+        MemoryRecords records = MemoryRecords.withRecords(Compression.gzip().build(),
+            new SimpleRecord("key".getBytes(), "value".getBytes()));
+        DefaultRecordBatch batch = spy(new DefaultRecordBatch(records.buffer()));
+        for (ByteBuffer keyChunk : List.of(ByteBuffer.allocateDirect(4 * 1024),
+            ByteBuffer.allocate(4 * 1024).asReadOnlyBuffer(), ByteBuffer.allocate(1))) {
+            BufferSupplier supplier = mock(BufferSupplier.class);
+            doReturn(keyChunk).when(supplier).get(4 * 1024);
+            assertThrows(IllegalArgumentException.class, () -> batch.skipValueIterator(supplier,
+                Records.SOFT_MAX_ARRAY_LENGTH, offset -> true, chunk -> { }));
+            verify(supplier).release(keyChunk);
+            verify(batch, never()).recordInputStream(supplier);
+        }
+    }
+
+    @Test
+    public void testSkipValueIteratorDoesNotBorrowBufferForEmptyBatch() {
+        MemoryRecords records = MemoryRecords.withRecords(Compression.gzip().build(),
+            new SimpleRecord("key".getBytes(), "value".getBytes()));
+        records.buffer().putInt(RECORDS_COUNT_OFFSET, 0);
+        DefaultRecordBatch batch = spy(new DefaultRecordBatch(records.buffer()));
+        BufferSupplier supplier = mock(BufferSupplier.class);
+        try (CloseableIterator<Record> iterator = batch.skipValueIterator(supplier,
+            Records.SOFT_MAX_ARRAY_LENGTH, offset -> true, chunk -> { })) {
+            assertFalse(iterator.hasNext());
+        }
+        verify(supplier, never()).get(anyInt());
+        verify(batch, never()).recordInputStream(supplier);
     }
 
     @ParameterizedTest

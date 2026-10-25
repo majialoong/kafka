@@ -53,6 +53,8 @@ public class SkimpyOffsetMap implements OffsetMap {
     private final byte[] hash1;
     private final byte[] hash2;
 
+    private boolean hasPendingKey;
+
     /* number of entries put into the map */
     private int entries = 0;
 
@@ -99,6 +101,7 @@ public class SkimpyOffsetMap implements OffsetMap {
      */
     @Override
     public long get(ByteBuffer key) throws DigestException {
+        ensureNoPendingKey();
         hashInto(key, hash1);
         // search for the hash of this key by repeated probing until we find the hash we are looking for or we find an empty slot
         int attempt = 0;
@@ -125,12 +128,38 @@ public class SkimpyOffsetMap implements OffsetMap {
      */
     @Override
     public void put(ByteBuffer key, long offset) throws DigestException {
+        ensureNoPendingKey();
+        ensureCapacity();
+        hashInto(key, hash1);
+        insertHash(offset);
+    }
+
+    @Override
+    public void updateKey(ByteBuffer keyChunk) {
+        digest.update(keyChunk);
+        hasPendingKey = true;
+    }
+
+    @Override
+    public void putKey(long offset) throws DigestException {
+        digest.digest(hash1, 0, hashSize);
+        hasPendingKey = false;
+        ensureCapacity();
+        insertHash(offset);
+    }
+
+    private void ensureNoPendingKey() {
+        if (hasPendingKey)
+            throw new IllegalStateException("Complete the pending key with putKey or discard it with clear before calling put or get");
+    }
+
+    private void ensureCapacity() {
         if (entries >= slots)
             throw new IllegalArgumentException("Attempted to add a new entry to a full offset map, "
                 + "entries: " + entries + ", slots: " + slots);
+    }
 
-        hashInto(key, hash1);
-
+    private void insertHash(long offset) {
         // probe until we find the first empty slot
         int attempt = 0;
         int pos = positionOf(hash1, attempt);
@@ -161,12 +190,14 @@ public class SkimpyOffsetMap implements OffsetMap {
     }
 
     /**
-     * Change the salt used for key hashing making all existing keys unfindable.
+     * Clear all entries and discard the pending key.
      */
     @Override
     public void clear() {
         this.entries = 0;
         this.lastOffset = -1L;
+        this.hasPendingKey = false;
+        digest.reset();
         Arrays.fill(bytes.array(), bytes.arrayOffset(), bytes.arrayOffset() + bytes.limit(), (byte) 0);
     }
 

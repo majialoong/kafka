@@ -23,6 +23,18 @@ public interface OffsetMap {
     int slots();
     void put(ByteBuffer key, long offset) throws DigestException;
     long get(ByteBuffer key) throws DigestException;
+
+    /**
+     * Consume a chunk of the pending key without retaining it. Call {@link #putKey(long)} or {@link #clear()}
+     * before {@link #put(ByteBuffer, long)} or {@link #get(ByteBuffer)}.
+     */
+    void updateKey(ByteBuffer keyChunk);
+
+    /**
+     * Store the pending key at this offset, then reset it. No chunks means an empty key.
+     */
+    void putKey(long offset) throws DigestException;
+
     void updateLatestOffset(long offset);
     void clear();
     int size();

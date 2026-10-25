@@ -45,6 +45,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.function.Consumer;
+import java.util.function.LongPredicate;
 import java.util.stream.Stream;
 
 /**
@@ -811,19 +812,9 @@ public class Cleaner {
                         // If the batch is aborted, do not bother populating the offset map.
                         // Note that abort markers are supported in v2 and above, which means count is defined.
                         stats.indexMessagesRead(batch.countOrNull());
-                    } else {
-                        try (CloseableIterator<Record> recordsIterator = batch.streamingIterator(decompressionBufferSupplier, maxRecordBodySize)) {
-                            for (Record record : (Iterable<Record>) () -> recordsIterator) {
-                                if (record.hasKey() && record.offset() >= startOffset) {
-                                    if (map.size() < maxDesiredMapSize) {
-                                        map.put(record.key(), record.offset());
-                                    } else {
-                                        return true;
-                                    }
-                                }
-                                stats.indexMessagesRead(1);
-                            }
-                        }
+                    } else if (buildOffsetMapForBatch(batch, map, startOffset, maxDesiredMapSize, stats,
+                            maxRecordBodySize)) {
+                        return true;
                     }
                 }
 
@@ -844,6 +835,29 @@ public class Cleaner {
 
         restoreBuffers();
 
+        return false;
+    }
+
+    private boolean buildOffsetMapForBatch(MutableRecordBatch batch,
+                                           OffsetMap map,
+                                           long startOffset,
+                                           int maxDesiredMapSize,
+                                           CleanerStats stats,
+                                           int maxRecordBodySize) throws DigestException {
+        // Filter before hashing in next() so a full map has no pending key.
+        LongPredicate shouldIndexKey = offset -> offset >= startOffset && map.size() < maxDesiredMapSize;
+        try (CloseableIterator<Record> recordsIterator = batch.skipValueIterator(
+                decompressionBufferSupplier, maxRecordBodySize, shouldIndexKey, map::updateKey)) {
+            while (recordsIterator.hasNext()) {
+                Record record = recordsIterator.next();
+                if (record.hasKey() && record.offset() >= startOffset) {
+                    if (map.size() >= maxDesiredMapSize)
+                        return true;
+                    map.putKey(record.offset());
+                }
+                stats.indexMessagesRead(1);
+            }
+        }
         return false;
     }
 }

@@ -16,6 +16,13 @@
  */
 package org.apache.kafka.common.record.internal;
 
+import org.apache.kafka.common.utils.internals.BufferSupplier;
+import org.apache.kafka.common.utils.internals.CloseableIterator;
+
+import java.nio.ByteBuffer;
+import java.util.Objects;
+import java.util.function.Consumer;
+import java.util.function.LongPredicate;
 
 abstract class AbstractRecordBatch implements RecordBatch {
     @Override
@@ -33,4 +40,34 @@ abstract class AbstractRecordBatch implements RecordBatch {
         return compressionType() != CompressionType.NONE;
     }
 
+    /**
+     * Fall back to full record decoding for batches without a specialized key scanner.
+     */
+    public CloseableIterator<Record> skipValueIterator(BufferSupplier bufferSupplier,
+                                                      int maxRecordBodySize,
+                                                      LongPredicate keyFilter,
+                                                      Consumer<ByteBuffer> keyConsumer) {
+        Objects.requireNonNull(keyFilter, "keyFilter");
+        Objects.requireNonNull(keyConsumer, "keyConsumer");
+        CloseableIterator<Record> iterator = streamingIterator(bufferSupplier, maxRecordBodySize);
+        return new CloseableIterator<>() {
+            @Override
+            public boolean hasNext() {
+                return iterator.hasNext();
+            }
+
+            @Override
+            public Record next() {
+                Record record = iterator.next();
+                if (record.keySize() > 0 && keyFilter.test(record.offset()))
+                    keyConsumer.accept(record.key());
+                return record;
+            }
+
+            @Override
+            public void close() {
+                iterator.close();
+            }
+        };
+    }
 }

@@ -30,6 +30,8 @@ import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.Objects;
+import java.util.function.Consumer;
+import java.util.function.LongPredicate;
 
 import static org.apache.kafka.common.record.internal.RecordBatch.MAGIC_VALUE_V2;
 
@@ -386,6 +388,35 @@ public class DefaultRecord implements Record {
                                                          int baseSequence,
                                                          Long logAppendTime,
                                                          int maxRecordBodySize) throws IOException {
+        int sizeOfBodyInBytes = readRecordBodySize(input, maxRecordBodySize);
+        int totalSizeInBytes = ByteUtils.sizeOfVarint(sizeOfBodyInBytes) + sizeOfBodyInBytes;
+
+        return readPartialBody(input, totalSizeInBytes, baseOffset, baseTimestamp,
+            baseSequence, logAppendTime, false, null, null, null);
+    }
+
+    /**
+     * Decode metadata and stream selected keys through a non-empty, array-backed buffer within the record body boundary.
+     */
+    static PartialDefaultRecord readPartiallyFrom(RecordBodyInputStream body,
+                                                  long baseOffset,
+                                                  long baseTimestamp,
+                                                  int baseSequence,
+                                                  Long logAppendTime,
+                                                  int maxRecordBodySize,
+                                                  LongPredicate keyFilter,
+                                                  ByteBuffer keyChunk,
+                                                  Consumer<ByteBuffer> keyConsumer) throws IOException {
+        int sizeOfBodyInBytes = body.startRecord(maxRecordBodySize);
+        int totalSizeInBytes = ByteUtils.sizeOfVarint(sizeOfBodyInBytes) + sizeOfBodyInBytes;
+        PartialDefaultRecord record = readPartialBody(body, totalSizeInBytes, baseOffset, baseTimestamp,
+            baseSequence, logAppendTime, true, keyFilter, keyChunk, keyConsumer);
+        if (body.remaining != 0)
+            throw new InvalidRecordException("Invalid record size: " + body.remaining + " unconsumed bytes in record payload");
+        return record;
+    }
+
+    private static int readRecordBodySize(InputStream input, int maxRecordBodySize) throws IOException {
         int sizeOfBodyInBytes = ByteUtils.readVarint(input);
         if (sizeOfBodyInBytes < 0)
             throw new InvalidRecordException("Invalid record size: " + sizeOfBodyInBytes + " is negative.");
@@ -395,18 +426,19 @@ public class DefaultRecord implements Record {
         if (sizeOfBodyInBytes > maxRecordBodySize)
             throw new InvalidRecordException("Invalid record size: " + sizeOfBodyInBytes +
                 " exceeds the configured maximum record size of " + maxRecordBodySize + ".");
-        int totalSizeInBytes = ByteUtils.sizeOfVarint(sizeOfBodyInBytes) + sizeOfBodyInBytes;
-
-        return readPartiallyFrom(input, totalSizeInBytes, baseOffset, baseTimestamp,
-            baseSequence, logAppendTime);
+        return sizeOfBodyInBytes;
     }
 
-    private static PartialDefaultRecord readPartiallyFrom(InputStream input,
-                                                          int sizeInBytes,
-                                                          long baseOffset,
-                                                          long baseTimestamp,
-                                                          int baseSequence,
-                                                          Long logAppendTime) throws IOException {
+    private static PartialDefaultRecord readPartialBody(InputStream input,
+                                                      int sizeInBytes,
+                                                      long baseOffset,
+                                                      long baseTimestamp,
+                                                      int baseSequence,
+                                                      Long logAppendTime,
+                                                      boolean normalizeNullSizes,
+                                                      LongPredicate keyFilter,
+                                                      ByteBuffer keyChunk,
+                                                      Consumer<ByteBuffer> keyConsumer) throws IOException {
         try {
             byte attributes = (byte) input.read();
             long timestampDelta = ByteUtils.readVarlong(input);
@@ -420,9 +452,7 @@ public class DefaultRecord implements Record {
                 DefaultRecordBatch.incrementSequence(baseSequence, offsetDelta) :
                 RecordBatch.NO_SEQUENCE;
 
-            // skip key
-            int keySize = ByteUtils.readVarint(input);
-            skipBytes(input, keySize);
+            int keySize = readKey(input, offset, keyFilter, keyChunk, keyConsumer);
 
             // skip value
             int valueSize = ByteUtils.readVarint(input);
@@ -443,9 +473,103 @@ public class DefaultRecord implements Record {
                 skipBytes(input, headerValueSize);
             }
 
+            if (normalizeNullSizes) {
+                // Full decoding treats any negative key or value length as null.
+                keySize = Math.max(-1, keySize);
+                valueSize = Math.max(-1, valueSize);
+            }
             return new PartialDefaultRecord(sizeInBytes, attributes, offset, timestamp, sequence, keySize, valueSize);
         } catch (BufferUnderflowException | IllegalArgumentException e) {
             throw new InvalidRecordException("Found invalid record structure", e);
+        }
+    }
+
+    private static int readKey(InputStream input,
+                               long offset,
+                               LongPredicate keyFilter,
+                               ByteBuffer keyChunk,
+                               Consumer<ByteBuffer> keyConsumer) throws IOException {
+        int keySize = ByteUtils.readVarint(input);
+        if (keyConsumer != null && keySize > 0 && keyFilter.test(offset))
+            readInChunks(input, keySize, keyChunk, keyConsumer);
+        else
+            skipBytes(input, keySize);
+        return keySize;
+    }
+
+    /**
+     * Requires a bounded input that rejects premature EOF and reads beyond the record body.
+     */
+    private static void readInChunks(InputStream input, int bytesToRead, ByteBuffer chunk,
+                                     Consumer<ByteBuffer> consumer) throws IOException {
+        while (bytesToRead > 0) {
+            chunk.clear();
+            int bytesRead = input.read(chunk.array(), chunk.arrayOffset(), Math.min(bytesToRead, chunk.capacity()));
+            if (bytesRead == 0) {
+                // Fall back to a single-byte read to ensure progress.
+                chunk.put((byte) input.read());
+                bytesRead = 1;
+            }
+            chunk.position(0);
+            chunk.limit(bytesRead);
+            consumer.accept(chunk);
+            bytesToRead -= bytesRead;
+        }
+    }
+
+    /** Restricts reads and skips to the current record body. */
+    static final class RecordBodyInputStream extends InputStream {
+        private final InputStream input;
+        private int remaining;
+
+        RecordBodyInputStream(InputStream input) {
+            this.input = input;
+        }
+
+        private int startRecord(int maxRecordBodySize) throws IOException {
+            if (remaining != 0)
+                throw new InvalidRecordException("Previous record body has unconsumed bytes");
+            try {
+                // The length prefix is outside the record body.
+                remaining = readRecordBodySize(input, maxRecordBodySize);
+            } catch (IllegalArgumentException e) {
+                throw new InvalidRecordException("Found invalid record size", e);
+            }
+            return remaining;
+        }
+
+        @Override
+        public int read() throws IOException {
+            if (remaining == 0)
+                throw new InvalidRecordException("Read beyond the declared record body size");
+            int value = input.read();
+            if (value < 0)
+                throw new InvalidRecordException("Reached end of input stream before reading the record body");
+            remaining--;
+            return value;
+        }
+
+        @Override
+        public int read(byte[] bytes, int offset, int length) throws IOException {
+            if (length == 0)
+                return 0;
+            if (remaining == 0)
+                throw new InvalidRecordException("Read beyond the declared record body size");
+            int bytesRead = input.read(bytes, offset, Math.min(length, remaining));
+            if (bytesRead < 0)
+                throw new InvalidRecordException("Reached end of input stream before reading the record body");
+            remaining -= bytesRead;
+            return bytesRead;
+        }
+
+        @Override
+        public long skip(long length) throws IOException {
+            long toSkip = Math.min(length, remaining);
+            long skipped = input.skip(toSkip);
+            if (skipped < 0 || skipped > toSkip)
+                throw new IOException("Unable to skip exactly");
+            remaining -= (int) skipped;
+            return skipped;
         }
     }
 

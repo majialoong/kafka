@@ -23,10 +23,12 @@ import org.apache.kafka.common.config.AbstractConfig;
 import org.apache.kafka.common.config.ConfigDef;
 import org.apache.kafka.common.config.TopicConfig;
 import org.apache.kafka.common.errors.CorruptRecordException;
+import org.apache.kafka.common.header.internals.RecordHeader;
 import org.apache.kafka.common.message.AbortedTxn;
 import org.apache.kafka.common.record.TimestampType;
 import org.apache.kafka.common.record.internal.CompressionType;
 import org.apache.kafka.common.record.internal.ControlRecordType;
+import org.apache.kafka.common.record.internal.DefaultRecordBatch;
 import org.apache.kafka.common.record.internal.EndTransactionMarker;
 import org.apache.kafka.common.record.internal.FileRecords;
 import org.apache.kafka.common.record.internal.LegacyRecord;
@@ -38,6 +40,8 @@ import org.apache.kafka.common.record.internal.Records;
 import org.apache.kafka.common.record.internal.SimpleRecord;
 import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.common.utils.Utils;
+import org.apache.kafka.common.utils.internals.ByteUtils;
+import org.apache.kafka.common.utils.internals.SingleByteBufferOutputStream;
 import org.apache.kafka.coordinator.transaction.TransactionLogConfig;
 import org.apache.kafka.server.common.RequestLocal;
 import org.apache.kafka.server.common.TransactionVersion;
@@ -54,10 +58,16 @@ import com.yammer.metrics.core.MetricName;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.MockedConstruction;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.DataOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.RandomAccessFile;
@@ -65,6 +75,7 @@ import java.nio.ByteBuffer;
 import java.nio.file.Paths;
 import java.security.DigestException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -78,10 +89,12 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.stream.IntStream;
 import java.util.stream.LongStream;
+import java.util.stream.Stream;
 import java.util.stream.StreamSupport;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -89,9 +102,12 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mockConstruction;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
@@ -362,9 +378,10 @@ public class LogCleanerTest {
      * partition by LogCleaner) rather than OOMing. Injected via follower append to skip produce
      * validation, mirroring a record that was already durable before the limit was lowered.
      */
-    @Test
-    public void testCleanRejectsRecordExceedingConfiguredMaxDecompressedMessageBytes() throws IOException {
-        Cleaner cleaner = makeCleaner(10);
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testCleanRejectsRecordExceedingConfiguredMaxDecompressedMessageBytes(boolean useSkimpyOffsetMap) throws Exception {
+        Cleaner cleaner = useSkimpyOffsetMap ? makeCleaner(new SkimpyOffsetMap(4096)) : makeCleaner(10);
         Properties logProps = new Properties();
         logProps.put(TopicConfig.CLEANUP_POLICY_CONFIG, TopicConfig.CLEANUP_POLICY_COMPACT);
         logProps.put(TopicConfig.MAX_DECOMPRESSED_MESSAGE_BYTES_CONFIG, "10");
@@ -381,6 +398,55 @@ public class LogCleanerTest {
             () -> cleaner.clean(new LogToClean(log, 0L, log.activeSegment().baseOffset(), false)));
         assertTrue(e.getMessage().contains("exceeds the configured maximum record size"),
             "expected the configured-maximum guard message, got: " + e.getMessage());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = CompressionType.class, names = "NONE", mode = EnumSource.Mode.EXCLUDE)
+    public void testBuildOffsetMapRejectsRecordExceedingConfiguredMaxDecompressedMessageBytes(CompressionType compressionType) throws Exception {
+        SkimpyOffsetMap map = new SkimpyOffsetMap(4096);
+        Cleaner cleaner = makeCleaner(map);
+        Properties logProps = new Properties();
+        logProps.put(TopicConfig.MAX_DECOMPRESSED_MESSAGE_BYTES_CONFIG, "10");
+        try (UnifiedLog log = makeLog(LogConfig.fromProps(logConfig.originals(), logProps))) {
+            MemoryRecords oversized = MemoryRecords.withIdempotentRecords(RecordBatch.CURRENT_MAGIC_VALUE, 0L,
+                Compression.of(compressionType).build(), RecordBatch.NO_PRODUCER_ID, RecordBatch.NO_PRODUCER_EPOCH,
+                RecordBatch.NO_SEQUENCE, 0, new SimpleRecord("key".getBytes(), new byte[100]));
+            // Simulate a record written before the size limit was lowered.
+            log.appendAsFollower(oversized, Integer.MAX_VALUE);
+            log.roll();
+
+            InvalidRecordException e = assertThrows(InvalidRecordException.class,
+                () -> cleaner.buildOffsetMap(log, 0L, log.activeSegment().baseOffset(), map, new CleanerStats(time)));
+            assertTrue(e.getMessage().contains("exceeds the configured maximum record size"));
+            assertEquals(0, map.size());
+            assertEquals(-1L, map.latestOffset());
+        }
+    }
+
+    @Test
+    public void testBuildOffsetMapRejectsMismatchedRecordBodySize() throws Exception {
+        ByteBuffer record = MemoryRecords.withRecords(Compression.NONE, new SimpleRecord(0L, key(1), key(2))).buffer();
+        record.position(DefaultRecordBatch.RECORD_BATCH_OVERHEAD);
+        int bodySize = ByteUtils.readVarint(record);
+        SingleByteBufferOutputStream out = new SingleByteBufferOutputStream(128);
+        out.position(DefaultRecordBatch.RECORD_BATCH_OVERHEAD);
+        try (DataOutputStream compressed = new DataOutputStream(Compression.gzip().build().wrapForOutput(out, RecordBatch.MAGIC_VALUE_V2))) {
+            // Only the declared length changes; all record fields and the batch CRC are valid.
+            ByteUtils.writeVarint(bodySize + 1, compressed);
+            Utils.writeTo(compressed, record, bodySize);
+        }
+        ByteBuffer batch = out.buffer().flip();
+        DefaultRecordBatch.writeHeader(batch, 0L, 0, batch.remaining(), RecordBatch.MAGIC_VALUE_V2,
+            CompressionType.GZIP, TimestampType.CREATE_TIME, 0L, 0L, RecordBatch.NO_PRODUCER_ID,
+            RecordBatch.NO_PRODUCER_EPOCH, RecordBatch.NO_SEQUENCE, false, false, false, 0, 1);
+
+        Cleaner cleaner = makeCleaner(new SkimpyOffsetMap(4096));
+        try (UnifiedLog log = makeLog()) {
+            log.appendAsFollower(MemoryRecords.readableRecords(batch.rewind()), Integer.MAX_VALUE);
+            log.roll();
+            assertThrows(InvalidRecordException.class, () -> cleaner.buildOffsetMap(log, 0L,
+                log.activeSegment().baseOffset(), cleaner.offsetMap(), new CleanerStats(time)));
+        }
     }
 
     @Test
@@ -1823,6 +1889,294 @@ public class LogCleanerTest {
         checkRangeForBuildOffsetMap(cleaner, log, map, (int) segments.get(3).baseOffset(), (int) log.logEndOffset());
     }
 
+    @ParameterizedTest
+    @EnumSource(CompressionType.class)
+    public void testBuildOffsetMapWithChunkedKeys(CompressionType compressionType) throws Exception {
+        SkimpyOffsetMap map = spy(new SkimpyOffsetMap(4096));
+        Cleaner cleaner = makeCleaner(map);
+        byte[] largeKey = new byte[8193];
+        Arrays.fill(largeKey, (byte) 'k');
+        UnifiedLog log = makeKeyHashLog(dir, compressionType, largeKey);
+
+        CleanerStats stats = new CleanerStats(time);
+        cleaner.buildOffsetMap(log, 2, log.activeSegment().baseOffset(), map, stats);
+        LogTestUtils.FakeOffsetMap referenceMap = new LogTestUtils.FakeOffsetMap(1000);
+        CleanerStats referenceStats = new CleanerStats(time);
+        buildOffsetMapFromFullRecords(log, 2, log.activeSegment().baseOffset(), referenceMap, referenceStats);
+
+        assertEquals(4, map.size());
+        assertEquals(4L, map.get(ByteBuffer.wrap(largeKey)));
+        assertEquals(5L, map.get(key(7)));
+        assertEquals(6L, map.get(ByteBuffer.allocate(0)));
+        assertEquals(7L, map.get(key(9)));
+        assertEquals(-1L, map.get(key(10)));
+        assertEquals(referenceMap.size(), map.size());
+        assertEquals(referenceMap.latestOffset(), map.latestOffset());
+        assertEquals(referenceStats.mapMessagesRead(), stats.mapMessagesRead());
+        for (ByteBuffer key : List.of(ByteBuffer.wrap(largeKey), key(7), ByteBuffer.allocate(0), key(9)))
+            assertEquals(referenceMap.get(key), map.get(key));
+
+        verify(map, times(6)).putKey(anyLong());
+        verify(map, times(0)).put(any(ByteBuffer.class), anyLong());
+        log.close();
+    }
+
+    @ParameterizedTest
+    @EnumSource(CompressionType.class)
+    public void testBuildPartialOffsetMapWithChunkedKeys(CompressionType compressionType) throws Exception {
+        SkimpyOffsetMap map = spy(new SkimpyOffsetMap(3 * 24));
+        Cleaner cleaner = makeCleaner(map);
+        UnifiedLog log = makeLog();
+        SimpleRecord[] records = IntStream.range(0, 5)
+            .mapToObj(i -> new SimpleRecord(time.milliseconds(), key(i), key(i)))
+            .toArray(SimpleRecord[]::new);
+        log.appendAsLeader(MemoryRecords.withRecords(Compression.of(compressionType).build(), records), 0);
+        log.roll();
+
+        CleanerStats stats = new CleanerStats(time);
+        cleaner.buildOffsetMap(log, 2, log.activeSegment().baseOffset(), map, stats);
+        assertEquals(2, map.size());
+        assertEquals(-1L, map.get(key(0)));
+        assertEquals(2L, map.get(key(2)));
+        assertEquals(3L, map.get(key(3)));
+        assertEquals(-1L, map.get(key(4)));
+        assertEquals(3L, map.latestOffset());
+        assertEquals(4, stats.mapMessagesRead());
+        // Do not hash keys before startOffset or after the map fills.
+        verify(map, times(2)).updateKey(any(ByteBuffer.class));
+        log.close();
+    }
+
+    static Stream<Arguments> legacyRecordFormats() {
+        return Stream.of(RecordBatch.MAGIC_VALUE_V0, RecordBatch.MAGIC_VALUE_V1).flatMap(magic ->
+            Stream.of(CompressionType.NONE, CompressionType.GZIP).map(compressionType -> Arguments.of(magic, compressionType)));
+    }
+
+    @ParameterizedTest
+    @MethodSource("legacyRecordFormats")
+    public void testBuildPartialOffsetMapWithLegacyRecords(byte magic, CompressionType compressionType) throws Exception {
+        SkimpyOffsetMap map = spy(new SkimpyOffsetMap(3 * 24));
+        Cleaner cleaner = makeCleaner(map);
+        SimpleRecord[] records = IntStream.range(0, 5)
+            .mapToObj(i -> new SimpleRecord(0L, key(i), key(i)))
+            .toArray(SimpleRecord[]::new);
+        try (UnifiedLog log = makeLog()) {
+            log.appendAsFollower(MemoryRecords.withRecords(magic, 10L, Compression.of(compressionType).build(), records),
+                Integer.MAX_VALUE);
+            log.roll();
+
+            CleanerStats stats = new CleanerStats(time);
+            cleaner.buildOffsetMap(log, 12, log.activeSegment().baseOffset(), map, stats);
+            assertEquals(2, map.size());
+            assertEquals(-1L, map.get(key(0)));
+            assertEquals(-1L, map.get(key(1)));
+            assertEquals(12L, map.get(key(2)));
+            assertEquals(13L, map.get(key(3)));
+            assertEquals(-1L, map.get(key(4)));
+            assertEquals(13L, map.latestOffset());
+            assertEquals(4, stats.mapMessagesRead());
+            verify(map, times(2)).updateKey(any(ByteBuffer.class));
+            verify(map, times(2)).putKey(anyLong());
+            verify(map, times(0)).put(any(ByteBuffer.class), anyLong());
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("legacyRecordFormats")
+    public void testBuildOffsetMapWithLegacyNullAndEmptyKeys(byte magic, CompressionType compressionType) throws Exception {
+        SkimpyOffsetMap map = spy(new SkimpyOffsetMap(3 * 24));
+        Cleaner cleaner = makeCleaner(map);
+        try (UnifiedLog log = makeLog()) {
+            log.appendAsFollower(MemoryRecords.withRecords(magic, 0L, Compression.of(compressionType).build(),
+                new SimpleRecord(0L, (byte[]) null, new byte[0]),
+                new SimpleRecord(0L, new byte[0], new byte[0]),
+                new SimpleRecord(0L, key(2), key(2)),
+                new SimpleRecord(0L, (byte[]) null, new byte[0]),
+                new SimpleRecord(0L, new byte[0], new byte[0])), Integer.MAX_VALUE);
+            log.roll();
+
+            CleanerStats stats = new CleanerStats(time);
+            cleaner.buildOffsetMap(log, 0, log.activeSegment().baseOffset(), map, stats);
+            assertEquals(2, map.size());
+            assertEquals(1L, map.get(ByteBuffer.allocate(0)));
+            assertEquals(2L, map.get(key(2)));
+            assertEquals(4, stats.mapMessagesRead());
+            // Each uncompressed legacy record is a batch, so offset 3 advances latestOffset.
+            assertEquals(compressionType == CompressionType.NONE ? 3L : 2L, map.latestOffset());
+            verify(map, times(1)).updateKey(any(ByteBuffer.class));
+            verify(map, times(2)).putKey(anyLong());
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(CompressionType.class)
+    public void testBuildOffsetMapClearsPendingKeyAfterFailure(CompressionType compressionType) throws Exception {
+        SkimpyOffsetMap map = spy(new SkimpyOffsetMap(4096));
+        AtomicBoolean failFirstChunk = new AtomicBoolean(true);
+        doAnswer(invocation -> {
+            invocation.callRealMethod();
+            if (failFirstChunk.getAndSet(false))
+                throw new InvalidRecordException("Scanning failed after consuming a key chunk");
+            return null;
+        }).when(map).updateKey(any(ByteBuffer.class));
+        Cleaner cleaner = makeCleaner(map);
+        byte[] largeKey = new byte[8193];
+        Arrays.fill(largeKey, (byte) 'k');
+        UnifiedLog log = makeKeyHashLog(dir, compressionType, largeKey);
+        long endOffset = log.activeSegment().baseOffset();
+
+        assertThrows(InvalidRecordException.class,
+            () -> cleaner.buildOffsetMap(log, 2, endOffset, map, new CleanerStats(time)));
+        assertEquals(0, map.size());
+        assertEquals(-1L, map.latestOffset());
+
+        cleaner.buildOffsetMap(log, 2, endOffset, map, new CleanerStats(time));
+        assertEquals(4, map.size());
+        assertEquals(4L, map.get(ByteBuffer.wrap(largeKey)));
+        assertEquals(5L, map.get(key(7)));
+        assertEquals(6L, map.get(ByteBuffer.allocate(0)));
+        assertEquals(7L, map.get(key(9)));
+        log.close();
+    }
+
+    @ParameterizedTest
+    @EnumSource(CompressionType.class)
+    public void testBuildFullOffsetMapSkipsNullKeyBeforeEmptyKey(CompressionType compressionType) throws Exception {
+        SkimpyOffsetMap map = new SkimpyOffsetMap(3 * 24);
+        Cleaner cleaner = makeCleaner(map);
+        UnifiedLog log = makeLog();
+        log.appendAsFollower(MemoryRecords.withRecords(0L, Compression.of(compressionType).build(), 0,
+            new SimpleRecord(0L, key(0), key(0)),
+            new SimpleRecord(0L, key(1), key(1)),
+            new SimpleRecord(0L, (byte[]) null, new byte[0]),
+            new SimpleRecord(0L, new byte[0], new byte[0]),
+            new SimpleRecord(0L, key(4), key(4))), Integer.MAX_VALUE);
+        log.roll();
+
+        CleanerStats stats = new CleanerStats(time);
+        cleaner.buildOffsetMap(log, 0, log.activeSegment().baseOffset(), map, stats);
+        assertEquals(2, map.size());
+        assertEquals(0L, map.get(key(0)));
+        assertEquals(1L, map.get(key(1)));
+        assertEquals(-1L, map.get(ByteBuffer.allocate(0)));
+        assertEquals(-1L, map.get(key(4)));
+        assertEquals(1L, map.latestOffset());
+        assertEquals(3, stats.mapMessagesRead());
+        log.close();
+    }
+
+    @ParameterizedTest
+    @EnumSource(CompressionType.class)
+    public void testCleaningWithChunkedKeysMatchesFullRecords(CompressionType compressionType) throws Exception {
+        byte[] largeKey = new byte[8193];
+        Arrays.fill(largeKey, (byte) 'k');
+        UnifiedLog hashedLog = makeKeyHashLog(dir, compressionType, largeKey);
+        UnifiedLog referenceLog = makeKeyHashLog(TestUtils.randomPartitionLogDir(tmpdir), compressionType, largeKey);
+        Cleaner cleaner = makeCleaner(new SkimpyOffsetMap(4096));
+        Cleaner referenceCleaner = makeCleaner(1000);
+
+        long endOffset = cleaner.clean(new LogToClean(hashedLog, 0, hashedLog.activeSegment().baseOffset(), false)).getKey();
+        OffsetMap referenceMap = referenceCleaner.offsetMap();
+        CleanerStats referenceStats = new CleanerStats(time);
+        buildOffsetMapFromFullRecords(referenceLog, 0, referenceLog.activeSegment().baseOffset(), referenceMap, referenceStats);
+        long referenceEndOffset = referenceMap.latestOffset() + 1;
+        // Both dirty segments fit in one group.
+        referenceCleaner.cleanSegments(referenceLog, referenceLog.logSegments(0, referenceEndOffset), referenceMap,
+            time.milliseconds(), referenceStats, new CleanedTransactionMetadata(), 0L);
+
+        assertEquals(referenceEndOffset, endOffset);
+        List<Long> retainedOffsets = new ArrayList<>();
+        for (LogSegment segment : hashedLog.logSegments()) {
+            for (Record record : segment.log().records())
+                retainedOffsets.add(record.offset());
+        }
+        assertEquals(List.of(4L, 5L, 6L, 7L), retainedOffsets);
+        assertEquals(offsetsInLog(referenceLog), offsetsInLog(hashedLog));
+        assertEquals(recordsInKeyHashLog(referenceLog), recordsInKeyHashLog(hashedLog));
+        hashedLog.close();
+        referenceLog.close();
+    }
+
+    @ParameterizedTest
+    @EnumSource(CompressionType.class)
+    public void testChunkedKeyMapSkipsAbortedTransactions(CompressionType compressionType) throws Exception {
+        Properties properties = new Properties();
+        properties.put(TopicConfig.COMPRESSION_TYPE_CONFIG,
+            compressionType == CompressionType.NONE ? "uncompressed" : compressionType.name);
+        UnifiedLog log = makeLog(LogConfig.fromProps(logConfig.originals(), properties));
+        short epoch = 0;
+        appendTransactionalAsLeader(log, 1L, epoch).append(List.of(1, 3));
+        log.appendAsLeader(abortMarker(1L, epoch), 0, AppendOrigin.COORDINATOR, RequestLocal.noCaching(),
+            VerificationGuard.SENTINEL, TransactionVersion.TV_0.featureLevel());
+        appendTransactionalAsLeader(log, 2L, epoch).append(List.of(1, 2));
+        log.appendAsLeader(commitMarker(2L, epoch), 0, AppendOrigin.COORDINATOR, RequestLocal.noCaching(),
+            VerificationGuard.SENTINEL, TransactionVersion.TV_0.featureLevel());
+        log.roll();
+        log.updateHighWatermark(log.logEndOffset());
+        List<AbortedTxn> abortedTransactions = log.collectAbortedTransactions(0, log.logEndOffset());
+
+        SkimpyOffsetMap map = new SkimpyOffsetMap(4096);
+        Cleaner cleaner = makeCleaner(map);
+        cleaner.buildOffsetMap(log, 0, log.activeSegment().baseOffset(), map, new CleanerStats(time));
+        assertEquals(3L, map.get(key(1)));
+        assertEquals(4L, map.get(key(2)));
+        assertEquals(-1L, map.get(key(3)));
+        assertEquals(5L, map.latestOffset());
+
+        cleaner.clean(new LogToClean(log, 0, log.activeSegment().baseOffset(), false));
+        assertEquals(List.of(1L, 2L), LogTestUtils.keysInLog(log));
+        assertEquals(abortedTransactions, log.collectAbortedTransactions(0, log.logEndOffset()));
+        log.close();
+    }
+
+    // The key-hash fixture has no transactions or offset gaps and fits entirely in the map.
+    private void buildOffsetMapFromFullRecords(UnifiedLog log, long start, long end, OffsetMap map,
+                                              CleanerStats stats) throws DigestException {
+        map.clear();
+        for (LogSegment segment : log.logSegments(start, end)) {
+            for (Record record : segment.log().records()) {
+                if (record.offset() >= start) {
+                    if (record.hasKey())
+                        map.put(record.key(), record.offset());
+                    map.updateLatestOffset(record.offset());
+                }
+                stats.indexMessagesRead(1);
+            }
+        }
+    }
+
+    private UnifiedLog makeKeyHashLog(File directory, CompressionType compressionType, byte[] largeKey) throws IOException {
+        Properties properties = new Properties();
+        properties.put(LogConfig.INTERNAL_SEGMENT_BYTES_CONFIG, 1024 * 1024);
+        UnifiedLog log = makeLog(directory, LogConfig.fromProps(logConfig.originals(), properties), 0);
+        byte[] value = new byte[64 * 1024];
+        RecordHeader[] headers = {new RecordHeader("header", new byte[8193])};
+        Compression compression = Compression.of(compressionType).build();
+        log.appendAsFollower(MemoryRecords.withRecords(0L, compression, 0,
+            new SimpleRecord(0L, (byte[]) null, value),
+            new SimpleRecord(0L, new byte[0], value),
+            new SimpleRecord(0L, largeKey, value, headers),
+            new SimpleRecord(0L, key(7), ByteBuffer.wrap(value))), Integer.MAX_VALUE);
+        log.roll();
+        log.appendAsFollower(MemoryRecords.withRecords(4L, compression, 0,
+            new SimpleRecord(0L, largeKey, null, headers),
+            new SimpleRecord(0L, key(7), ByteBuffer.wrap(value)),
+            new SimpleRecord(0L, new byte[0], null),
+            new SimpleRecord(0L, key(9), ByteBuffer.wrap(value))), Integer.MAX_VALUE);
+        log.roll();
+        log.updateHighWatermark(log.logEndOffset());
+        return log;
+    }
+
+    private List<SimpleRecord> recordsInKeyHashLog(UnifiedLog log) {
+        List<SimpleRecord> records = new ArrayList<>();
+        for (LogSegment segment : log.logSegments()) {
+            for (Record record : segment.log().records())
+                records.add(new SimpleRecord(record));
+        }
+        return records;
+    }
+
     private void checkRangeForBuildOffsetMap(
         Cleaner cleaner,
         UnifiedLog log,
@@ -2577,6 +2931,10 @@ public class LogCleanerTest {
             true,
             Optional.empty()
         );
+    }
+
+    private Cleaner makeCleaner(OffsetMap map) {
+        return new Cleaner(0, map, 4096, 1024 * 1024, 0.75, throttler, time, tp -> { });
     }
 
     private Cleaner makeCleaner(int capacity) {

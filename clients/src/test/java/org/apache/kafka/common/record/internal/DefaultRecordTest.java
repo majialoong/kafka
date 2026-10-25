@@ -25,19 +25,261 @@ import org.apache.kafka.common.utils.internals.ByteUtils;
 import org.apache.kafka.common.utils.internals.SingleByteBufferOutputStream;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
+import java.security.MessageDigest;
+import java.util.Random;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 public class DefaultRecordTest {
+    @ParameterizedTest
+    @ValueSource(ints = {1, 7, 1024})
+    public void testPartialKeyChunksMatchesFullDecode(int keyChunkSize) throws Exception {
+        byte[] largeKey = new byte[32 * 1024 + 3];
+        byte[] largeValue = new byte[128 * 1024 + 5];
+        new Random(1).nextBytes(largeKey);
+        new Random(2).nextBytes(largeValue);
+        byte[][] keys = {null, new byte[0], "key".getBytes(), largeKey};
+        byte[][] values = {null, new byte[0], largeValue};
+        Header[] headers = {
+            new RecordHeader("", new byte[0]),
+            new RecordHeader("header".repeat(1024), largeValue),
+            new RecordHeader("null", null)
+        };
+        MessageDigest digest = MessageDigest.getInstance("MD5");
+        ByteBuffer keyChunk = ByteBuffer.allocate(keyChunkSize);
+        for (byte[] key : keys) {
+            for (byte[] value : values) {
+                ByteBuffer serialized = serializeForKeyChunks(new SimpleRecord(0L, key, value, headers));
+                for (Long logAppendTime : new Long[] {null, 1234L}) {
+                    DefaultRecord expected = DefaultRecord.readFrom(serialized.duplicate(), 37, 41,
+                        Integer.MAX_VALUE - 5, logAppendTime);
+                    digest.reset();
+                    try (InputStream input = new ByteBufferInputStream(serialized.duplicate())) {
+                        PartialDefaultRecord actual = DefaultRecord.readPartiallyFrom(new DefaultRecord.RecordBodyInputStream(input), 37, 41,
+                            Integer.MAX_VALUE - 5, logAppendTime, Records.SOFT_MAX_ARRAY_LENGTH, offset -> true, keyChunk, digest::update);
+                        assertEquals(expected.sizeInBytes(), actual.sizeInBytes());
+                        assertEquals(expected.offset(), actual.offset());
+                        assertEquals(expected.timestamp(), actual.timestamp());
+                        assertEquals(expected.sequence(), actual.sequence());
+                        assertEquals(expected.hasKey(), actual.hasKey());
+                        assertEquals(expected.keySize(), actual.keySize());
+                        assertEquals(expected.hasValue(), actual.hasValue());
+                        assertEquals(expected.valueSize(), actual.valueSize());
+                        assertArrayEquals(MessageDigest.getInstance("MD5").digest(key == null ? new byte[0] : key), digest.digest());
+                        assertThrows(UnsupportedOperationException.class, actual::key);
+                        assertThrows(UnsupportedOperationException.class, actual::value);
+                        assertThrows(UnsupportedOperationException.class, actual::headers);
+                        assertEquals(-1, input.read());
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    public void testPartialKeyChunksHandlesShortAndZeroReads() throws Exception {
+        byte[] key = "a key spanning several short reads".getBytes();
+        ByteBuffer serialized = serializeForKeyChunks(new SimpleRecord(0L, key, new byte[100],
+            new Header[] {new RecordHeader("header", new byte[100])}));
+        MessageDigest digest = MessageDigest.getInstance("MD5");
+        ByteArrayOutputStream keyBytes = new ByteArrayOutputStream();
+        try (InputStream input = new FilterInputStream(new ByteBufferInputStream(serialized)) {
+            private boolean zeroRead = true;
+
+            @Override
+            public int read(byte[] bytes, int offset, int length) throws IOException {
+                zeroRead = !zeroRead;
+                return zeroRead ? 0 : in.read(bytes, offset, Math.min(length, 3));
+            }
+
+            @Override
+            public long skip(long length) {
+                return 0;
+            }
+        }) {
+            DefaultRecord.readPartiallyFrom(new DefaultRecord.RecordBodyInputStream(input), 0, 0, 0, null,
+                Records.SOFT_MAX_ARRAY_LENGTH, offset -> true, ByteBuffer.allocate(8), chunk -> {
+                    keyBytes.write(chunk.array(), chunk.arrayOffset() + chunk.position(), chunk.remaining());
+                    digest.update(chunk);
+                });
+            assertArrayEquals(key, keyBytes.toByteArray());
+            assertArrayEquals(MessageDigest.getInstance("MD5").digest(key), digest.digest());
+            assertEquals(-1, input.read());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void testPartialKeyChunksRejectsTruncatedRecords(boolean selectKey) throws Exception {
+        ByteBuffer serialized = serializeForKeyChunks(new SimpleRecord(0L, new byte[17], new byte[29],
+            new Header[] {new RecordHeader("header", new byte[31])}));
+        byte[] bytes = new byte[serialized.remaining()];
+        serialized.get(bytes);
+        MessageDigest digest = MessageDigest.getInstance("MD5");
+        for (int length = 0; length < bytes.length; length++) {
+            try (InputStream input = new ByteArrayInputStream(bytes, 0, length)) {
+                assertThrows(InvalidRecordException.class, () -> DefaultRecord.readPartiallyFrom(new DefaultRecord.RecordBodyInputStream(input), 0, 0, 0,
+                    null, Records.SOFT_MAX_ARRAY_LENGTH, offset -> selectKey, ByteBuffer.allocate(3), digest::update), "Truncated length " + length);
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void testPartialKeyChunksDoesNotReadBeyondDeclaredBody(boolean selectKey) throws Exception {
+        ByteBuffer serialized = serializeForKeyChunks(new SimpleRecord(0L, "key".getBytes(), "value".getBytes(),
+            new Header[] {new RecordHeader("header", "value".getBytes())}));
+        int bodySize = ByteUtils.readVarint(serialized);
+        byte[] body = new byte[serialized.remaining()];
+        serialized.get(body);
+        MessageDigest digest = MessageDigest.getInstance("MD5");
+        for (int declaredSize = 0; declaredSize < bodySize; declaredSize++) {
+            ByteBuffer inputBuffer = ByteBuffer.allocate(body.length + 16);
+            ByteUtils.writeVarint(declaredSize, inputBuffer);
+            int declaredEnd = inputBuffer.position() + declaredSize;
+            inputBuffer.put(body).put((byte) 99).flip();
+            try (InputStream input = new ByteBufferInputStream(inputBuffer)) {
+                assertThrows(InvalidRecordException.class, () -> DefaultRecord.readPartiallyFrom(new DefaultRecord.RecordBodyInputStream(input), 0, 0, 0,
+                    null, Records.SOFT_MAX_ARRAY_LENGTH, offset -> selectKey, ByteBuffer.allocate(3), digest::update));
+                assertTrue(inputBuffer.position() <= declaredEnd, "Read past the declared record boundary");
+            }
+        }
+
+        ByteBuffer oversizedBody = ByteBuffer.allocate(body.length + 16);
+        ByteUtils.writeVarint(bodySize + 1, oversizedBody);
+        oversizedBody.put(body).put((byte) 99).flip();
+        try (InputStream input = new ByteBufferInputStream(oversizedBody)) {
+            assertThrows(InvalidRecordException.class, () -> DefaultRecord.readPartiallyFrom(new DefaultRecord.RecordBodyInputStream(input), 0, 0, 0,
+                null, Records.SOFT_MAX_ARRAY_LENGTH, offset -> selectKey, ByteBuffer.allocate(3), digest::update));
+            assertEquals(99, input.read(), "Unconsumed bytes must not be swallowed to satisfy the declared length");
+        }
+    }
+
+    @Test
+    public void testPartialKeyChunksReusesBodyBoundaryAcrossRecords() throws Exception {
+        ByteBuffer first = serializeForKeyChunks(new SimpleRecord("first".getBytes(), new byte[0]));
+        ByteBuffer second = serializeForKeyChunks(new SimpleRecord("second".getBytes(), new byte[1000]));
+        int firstEnd = first.remaining();
+        int secondEnd = firstEnd + second.remaining();
+        ByteBuffer serialized = ByteBuffer.allocate(secondEnd + 2);
+        // A zero-sized body must not reuse the previous record's bound.
+        serialized.put(first).put(second).put((byte) 0).put((byte) 42).flip();
+        MessageDigest digest = MessageDigest.getInstance("MD5");
+        ByteBuffer keyChunk = ByteBuffer.allocate(3);
+        try (InputStream input = new ByteBufferInputStream(serialized)) {
+            DefaultRecord.RecordBodyInputStream body = new DefaultRecord.RecordBodyInputStream(input);
+            assertNotNull(DefaultRecord.readPartiallyFrom(body, 0, 0, 0, null,
+                Records.SOFT_MAX_ARRAY_LENGTH, offset -> true, keyChunk, digest::update));
+            assertEquals(firstEnd, serialized.position());
+            digest.reset();
+            assertNotNull(DefaultRecord.readPartiallyFrom(body, 0, 0, 0, null,
+                Records.SOFT_MAX_ARRAY_LENGTH, offset -> false, keyChunk, digest::update));
+            assertEquals(secondEnd, serialized.position());
+            assertArrayEquals(MessageDigest.getInstance("MD5").digest(), digest.digest());
+            assertThrows(InvalidRecordException.class, () -> DefaultRecord.readPartiallyFrom(body, 0, 0, 0, null,
+                Records.SOFT_MAX_ARRAY_LENGTH, offset -> false, keyChunk, digest::update));
+            assertEquals(secondEnd + 1, serialized.position());
+            assertEquals(42, input.read());
+        }
+    }
+
+    @Test
+    public void testPartialKeyChunksMatchesFullDecodeForNegativeNullableLengths() throws IOException {
+        ByteBuffer record = recordWithFieldLengths(-2, -3, 1, 0, -4);
+        DefaultRecord full = DefaultRecord.readFrom(record.duplicate(), 0, 0, 0, null);
+        assertNull(full.headers()[0].value());
+        try (InputStream input = new ByteBufferInputStream(record.duplicate())) {
+            PartialDefaultRecord partial = DefaultRecord.readPartiallyFrom(new DefaultRecord.RecordBodyInputStream(input),
+                0, 0, 0, null, Records.SOFT_MAX_ARRAY_LENGTH, offset -> true, ByteBuffer.allocate(3),
+                chunk -> fail("Unexpected key bytes for a null key"));
+            assertEquals(full.hasKey(), partial.hasKey());
+            assertEquals(full.keySize(), partial.keySize());
+            assertEquals(full.hasValue(), partial.hasValue());
+            assertEquals(full.valueSize(), partial.valueSize());
+        }
+        try (InputStream input = new ByteBufferInputStream(record)) {
+            PartialDefaultRecord skipped = DefaultRecord.readPartiallyFrom(input, 0, 0, 0, null, Records.SOFT_MAX_ARRAY_LENGTH);
+            assertEquals(-2, skipped.keySize());
+            assertEquals(-3, skipped.valueSize());
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"key,100", "value,100", "header count,-2", "header count,100",
+        "header key,-2", "header key,100", "header value,100"})
+    public void testPartialKeyChunksRejectsInvalidFieldLengths(String field, int invalidLength) throws IOException {
+        ByteBuffer record = recordWithFieldLengths(field.equals("key") ? invalidLength : -1,
+            field.equals("value") ? invalidLength : -1, field.equals("header count") ? invalidLength : 1,
+            field.equals("header key") ? invalidLength : 0, field.equals("header value") ? invalidLength : -1);
+        int recordEnd = record.remaining();
+        ByteBuffer padded = ByteBuffer.allocate(recordEnd + 32);
+        padded.put(record).rewind();
+        try (InputStream input = new ByteBufferInputStream(padded)) {
+            assertThrows(InvalidRecordException.class, () -> DefaultRecord.readPartiallyFrom(new DefaultRecord.RecordBodyInputStream(input),
+                0, 0, 0, null, Records.SOFT_MAX_ARRAY_LENGTH, offset -> false, ByteBuffer.allocate(3), chunk -> { }));
+            assertTrue(padded.position() <= recordEnd);
+        }
+    }
+
+    private static ByteBuffer recordWithFieldLengths(int keySize, int valueSize, int headerCount, int headerKeySize, int headerValueSize) {
+        ByteBuffer body = ByteBuffer.allocate(64);
+        body.put((byte) 0);
+        ByteUtils.writeVarlong(0, body);
+        ByteUtils.writeVarint(0, body);
+        ByteUtils.writeVarint(keySize, body);
+        ByteUtils.writeVarint(valueSize, body);
+        ByteUtils.writeVarint(headerCount, body);
+        ByteUtils.writeVarint(headerKeySize, body);
+        ByteUtils.writeVarint(headerValueSize, body);
+        body.flip();
+        ByteBuffer record = ByteBuffer.allocate(ByteUtils.sizeOfVarint(body.remaining()) + body.remaining());
+        ByteUtils.writeVarint(body.remaining(), record);
+        return record.put(body).flip();
+    }
+
+    @Test
+    public void testPartialKeyChunksEnforcesBodySizeLimit() throws Exception {
+        MessageDigest digest = MessageDigest.getInstance("MD5");
+        for (int invalidSize : new int[] {-1, Records.SOFT_MAX_ARRAY_LENGTH + 1, Integer.MAX_VALUE}) {
+            try (InputStream input = new ByteArrayInputStream(recordWithForgedBodySize(invalidSize))) {
+                assertThrows(InvalidRecordException.class, () -> DefaultRecord.readPartiallyFrom(new DefaultRecord.RecordBodyInputStream(input), 0, 0, 0,
+                    null, Records.SOFT_MAX_ARRAY_LENGTH, offset -> true, ByteBuffer.allocate(8), digest::update));
+            }
+        }
+        ByteBuffer serialized = serializeForKeyChunks(new SimpleRecord("key".getBytes(), new byte[100]));
+        int bodySize = ByteUtils.readVarint(serialized.duplicate());
+        try (InputStream input = new ByteBufferInputStream(serialized.duplicate())) {
+            assertNotNull(DefaultRecord.readPartiallyFrom(new DefaultRecord.RecordBodyInputStream(input), 0, 0, 0, null, bodySize, offset -> true, ByteBuffer.allocate(8), digest::update));
+        }
+        try (InputStream input = new ByteBufferInputStream(serialized.duplicate())) {
+            assertThrows(InvalidRecordException.class, () -> DefaultRecord.readPartiallyFrom(new DefaultRecord.RecordBodyInputStream(input), 0, 0, 0,
+                null, bodySize - 1, offset -> true, ByteBuffer.allocate(8), digest::update));
+        }
+    }
+
+    private static ByteBuffer serializeForKeyChunks(SimpleRecord record) throws IOException {
+        ByteBufferOutputStream output = new SingleByteBufferOutputStream(128);
+        DefaultRecord.writeTo(new DataOutputStream(output), 17, 309, record.key(), record.value(), record.headers());
+        return output.buffer().flip();
+    }
+
     @Test
     public void testBasicSerde() throws IOException {
         Header[] headers = new Header[] {

@@ -24,6 +24,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 import java.nio.ByteBuffer;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.Arrays;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
@@ -53,6 +54,160 @@ public class OffsetMapTest {
         for (int i = 0; i < items; i++) {
             assertEquals(i, map.get(key(i)));
         }
+    }
+
+    @ParameterizedTest
+    @MethodSource("hashAlgorithms")
+    public void testChunkedAndCompleteKeysAreInterchangeable(String algorithm) throws Exception {
+        SkimpyOffsetMap map = new SkimpyOffsetMap(MEMORY_SIZE, algorithm);
+        int items = 10;
+
+        for (int i = 0; i < items; i++) {
+            if (i % 2 == 0) {
+                map.put(key(i), i);
+            } else {
+                map.updateKey(key(i));
+                map.putKey(i);
+            }
+        }
+        assertEquals(items, map.size());
+        assertEquals(items - 1, map.latestOffset());
+        for (int i = 0; i < items; i++) {
+            assertEquals(i, map.get(key(i)));
+            if (i % 2 == 0) {
+                map.updateKey(key(i));
+                map.putKey(items + i);
+            } else {
+                map.put(key(i), items + i);
+            }
+            assertEquals(items + i, map.get(key(i)));
+        }
+        assertEquals(items, map.size());
+        assertEquals(2 * items - 1, map.latestOffset());
+    }
+
+    @ParameterizedTest
+    @MethodSource("hashAlgorithms")
+    public void testKeyCanBeSplitAtAnyByte(String algorithm) throws Exception {
+        SkimpyOffsetMap map = new SkimpyOffsetMap(MEMORY_SIZE, algorithm);
+        byte[] key = new byte[257];
+        for (int i = 0; i < key.length; i++)
+            key[i] = (byte) i;
+
+        for (int split = 0; split <= key.length; split++) {
+            map.updateKey(ByteBuffer.wrap(key, 0, split));
+            map.updateKey(ByteBuffer.wrap(key, split, key.length - split));
+            map.putKey(split);
+            assertEquals(split, map.get(ByteBuffer.wrap(key)));
+            assertEquals(1, map.size());
+            assertEquals(split, map.latestOffset());
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("hashAlgorithms")
+    public void testKeyChunkCanBeReused(String algorithm) throws Exception {
+        SkimpyOffsetMap map = new SkimpyOffsetMap(MEMORY_SIZE, algorithm);
+        ByteBuffer chunk = ByteBuffer.allocate(2);
+        chunk.put(new byte[] {1, 2}).flip();
+        map.updateKey(chunk);
+        assertEquals(chunk.limit(), chunk.position());
+        chunk.clear().put(new byte[] {3, 4}).flip();
+        map.updateKey(chunk);
+        Arrays.fill(chunk.array(), (byte) 0);
+        map.putKey(100);
+
+        chunk.clear().put(new byte[] {5, 6}).flip();
+        map.updateKey(chunk);
+        map.putKey(200);
+        Arrays.fill(chunk.array(), (byte) 0);
+
+        assertEquals(100, map.get(ByteBuffer.wrap(new byte[] {1, 2, 3, 4})));
+        assertEquals(200, map.get(ByteBuffer.wrap(new byte[] {5, 6})));
+        assertEquals(2, map.size());
+        assertEquals(200, map.latestOffset());
+    }
+
+    @ParameterizedTest
+    @MethodSource("hashAlgorithms")
+    public void testPutEmptyKey(String algorithm) throws Exception {
+        SkimpyOffsetMap map = new SkimpyOffsetMap(MEMORY_SIZE, algorithm);
+        ByteBuffer emptyKey = ByteBuffer.allocate(0);
+
+        map.putKey(1);
+        assertEquals(1, map.get(emptyKey));
+        map.put(emptyKey, 2);
+        assertEquals(2, map.get(emptyKey));
+        map.updateKey(emptyKey);
+        map.putKey(3);
+        assertEquals(3, map.get(emptyKey));
+        map.putKey(4);
+
+        assertEquals(4, map.get(emptyKey));
+        assertEquals(1, map.size());
+        assertEquals(4, map.latestOffset());
+    }
+
+    @ParameterizedTest
+    @MethodSource("hashAlgorithms")
+    public void testPendingKeyRejectsGetAndPut(String algorithm) throws Exception {
+        SkimpyOffsetMap map = new SkimpyOffsetMap(MEMORY_SIZE, algorithm);
+        map.put(key(0), 0);
+        byte[] pendingKey = {1, 2, 3, 4};
+        map.updateKey(ByteBuffer.wrap(pendingKey, 0, 2));
+
+        assertThrows(IllegalStateException.class, () -> map.get(key(0)));
+        assertThrows(IllegalStateException.class, () -> map.put(key(1), 1));
+        assertEquals(1, map.size());
+        assertEquals(0, map.latestOffset());
+
+        map.updateKey(ByteBuffer.wrap(pendingKey, 2, 2));
+        map.putKey(1);
+        assertEquals(1, map.get(ByteBuffer.wrap(pendingKey)));
+        assertEquals(0, map.get(key(0)));
+        map.put(key(2), 2);
+        assertEquals(2, map.get(key(2)));
+    }
+
+    @ParameterizedTest
+    @MethodSource("hashAlgorithms")
+    public void testClearDiscardsPendingKey(String algorithm) throws Exception {
+        SkimpyOffsetMap map = new SkimpyOffsetMap(MEMORY_SIZE, algorithm);
+        map.put(key(0), 0);
+        map.updateKey(key(1));
+        map.clear();
+
+        assertEquals(0, map.size());
+        assertEquals(-1, map.latestOffset());
+        assertEquals(-1, map.get(key(0)));
+        map.putKey(2);
+        assertEquals(2, map.get(ByteBuffer.allocate(0)));
+        map.updateKey(key(3));
+        map.putKey(3);
+        assertEquals(3, map.get(key(3)));
+        assertEquals(2, map.size());
+    }
+
+    @ParameterizedTest
+    @MethodSource("hashAlgorithms")
+    public void testPutKeyWhenFull(String algorithm) throws Exception {
+        int bytesPerEntry = MessageDigest.getInstance(algorithm).getDigestLength() + Long.BYTES;
+        SkimpyOffsetMap map = new SkimpyOffsetMap(2 * bytesPerEntry, algorithm);
+        map.put(key(1), 1);
+        map.updateKey(key(2));
+        map.putKey(2);
+
+        // A full map rejects updates to existing keys too.
+        map.updateKey(key(1));
+        assertThrows(IllegalArgumentException.class, () -> map.putKey(3));
+        assertEquals(1, map.get(key(1)));
+        map.updateKey(key(3));
+        assertThrows(IllegalArgumentException.class, () -> map.putKey(3));
+        assertEquals(-1, map.get(key(3)));
+        assertThrows(IllegalArgumentException.class, () -> map.put(key(1), 3));
+        assertEquals(2, map.get(key(2)));
+        assertEquals(2, map.size());
+        assertEquals(2, map.latestOffset());
     }
 
     @Test
