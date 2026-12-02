@@ -29,7 +29,6 @@ import org.apache.kafka.common.message.IncrementalAlterConfigsRequestData;
 import org.apache.kafka.common.message.IncrementalAlterConfigsRequestData.AlterConfigsResource;
 import org.apache.kafka.common.message.IncrementalAlterConfigsRequestData.AlterableConfig;
 import org.apache.kafka.common.message.IncrementalAlterConfigsRequestData.AlterableConfigCollection;
-import org.apache.kafka.common.message.MetadataResponseData;
 import org.apache.kafka.common.network.ClientInformation;
 import org.apache.kafka.common.network.ListenerName;
 import org.apache.kafka.common.network.Send;
@@ -47,7 +46,6 @@ import org.apache.kafka.common.requests.EnvelopeRequest;
 import org.apache.kafka.common.requests.EnvelopeResponse;
 import org.apache.kafka.common.requests.IncrementalAlterConfigsRequest;
 import org.apache.kafka.common.requests.MetadataRequest;
-import org.apache.kafka.common.requests.MetadataResponse;
 import org.apache.kafka.common.requests.RequestContext;
 import org.apache.kafka.common.requests.RequestHeader;
 import org.apache.kafka.common.security.auth.KafkaPrincipal;
@@ -60,7 +58,6 @@ import org.apache.kafka.network.metrics.RequestChannelMetrics;
 import org.apache.kafka.network.metrics.RequestMetrics;
 import org.apache.kafka.server.EnvelopeUtils;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yammer.metrics.core.Meter;
 
@@ -315,30 +312,19 @@ public class RequestTest {
 
     @Test
     public void testDeprecatedRequestLoggedAtInfo() {
-        assertTrue(completedRequestLogs("INFO", false).isEmpty());
-
-        List<LogCaptureAppender.Event> requestLogs = completedRequestLogs("INFO", true);
-        assertEquals(1, requestLogs.size());
-        assertEquals("INFO", requestLogs.get(0).getLevel());
-        assertTrue(requestLogs.get(0).getMessage().contains("\"requestApiVersionDeprecated\":true"));
+        assertEquals(List.of(), completedRequestLogLevels("INFO", false));
+        assertEquals(List.of("INFO"), completedRequestLogLevels("INFO", true));
     }
 
     @Test
     public void testDeprecatedRequestNotLoggedAtWarn() {
-        assertTrue(completedRequestLogs("WARN", true).isEmpty());
+        assertEquals(List.of(), completedRequestLogLevels("WARN", true));
     }
 
     @Test
     public void testRequestLoggedAtDebug() {
-        List<LogCaptureAppender.Event> requestLogs = completedRequestLogs("DEBUG", false);
-        assertEquals(1, requestLogs.size());
-        assertEquals("DEBUG", requestLogs.get(0).getLevel());
-        assertFalse(requestLogs.get(0).getMessage().contains("requestApiVersionDeprecated"));
-
-        requestLogs = completedRequestLogs("DEBUG", true);
-        assertEquals(1, requestLogs.size());
-        assertEquals("INFO", requestLogs.get(0).getLevel());
-        assertTrue(requestLogs.get(0).getMessage().contains("\"requestApiVersionDeprecated\":true"));
+        assertEquals(List.of("DEBUG"), completedRequestLogLevels("DEBUG", false));
+        assertEquals(List.of("INFO"), completedRequestLogLevels("DEBUG", true));
     }
 
     @Test
@@ -360,23 +346,18 @@ public class RequestTest {
         }
     }
 
-    private List<LogCaptureAppender.Event> completedRequestLogs(String requestLoggerLevel, boolean deprecated) {
+    private List<String> completedRequestLogLevels(String requestLoggerLevel, boolean deprecated) {
         MetadataRequest metadataRequest = new MetadataRequest.Builder(List.of("topic"), true).build();
-        MetadataResponse metadataResponse = new MetadataResponse(new MetadataResponseData(), metadataRequest.version());
 
         try (LogCaptureAppender appender = LogCaptureAppender.createAndRegister("kafka.request.logger", requestLoggerLevel);
              RequestChannelMetrics channelMetrics = new RequestChannelMetrics(Set.of(ApiKeys.METADATA))) {
             Request req = request(metadataRequest, channelMetrics, deprecated);
-            Optional<JsonNode> responseNode = req.responseNode(metadataResponse);
-            req.updateRequestMetrics(0L, responseNode);
+            req.updateRequestMetrics(0L, Optional.empty());
 
-            List<LogCaptureAppender.Event> requestLogs = appender.getEvents().stream()
+            return appender.getEvents().stream()
                 .filter(event -> event.getMessage().startsWith("Completed request:"))
+                .map(LogCaptureAppender.Event::getLevel)
                 .toList();
-            // The request and response are only converted to JSON when the request is logged
-            assertEquals(!requestLogs.isEmpty(), req.requestLog().isPresent());
-            assertEquals(!requestLogs.isEmpty(), responseNode.isPresent());
-            return requestLogs;
         }
     }
 

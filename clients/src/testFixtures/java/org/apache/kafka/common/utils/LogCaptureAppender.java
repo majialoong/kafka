@@ -93,7 +93,7 @@ public class LogCaptureAppender extends AbstractAppender implements AutoCloseabl
         return logCaptureAppender;
     }
 
-    /** Captures a named logger at the given level until the appender is closed. */
+    /** Captures a named logger at the given level until the appender is unregistered or closed. */
     public static LogCaptureAppender createAndRegister(String loggerName, String level) {
         Level captureLevel = Level.valueOf(level);
         LoggerContext context = LoggerContext.getContext(false);
@@ -197,14 +197,14 @@ public class LogCaptureAppender extends AbstractAppender implements AutoCloseabl
         }
         logLevelChanges.clear();
 
-        if (restoreLoggerConfig != null) {
-            restoreLoggerConfig.run();
-            restoreLoggerConfig = null;
-        }
         unregister();
     }
 
     public void unregister() {
+        if (restoreLoggerConfig != null) {
+            restoreLoggerConfig.run();
+            restoreLoggerConfig = null;
+        }
         for (org.apache.logging.log4j.core.Logger logger : loggers) {
             logger.removeAppender(this);
         }
