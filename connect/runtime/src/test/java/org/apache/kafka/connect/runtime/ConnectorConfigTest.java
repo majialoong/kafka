@@ -35,6 +35,7 @@ import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -57,6 +58,16 @@ public class ConnectorConfigTest<R extends ConnectRecord<R>> {
     private static final SinkRecord DUMMY_RECORD = new SinkRecord(null, 0, null, null, null, null, 0L);
 
     public abstract static class TestConnector extends Connector {
+    }
+
+    @Test
+    public void pluginVersionValidatorHasHumanReadableDescription() {
+        String expected = "latest, an exact version such as 1.2.3, or a Maven version range such as [1.0,2.0)";
+        assertEquals(expected, new ConnectorConfig.PluginVersionValidator().toString());
+
+        String html = ConnectorConfig.configDef().toHtml();
+        assertTrue(html.contains("<td>" + expected + "</td>"));
+        assertFalse(html.contains(ConnectorConfig.PluginVersionValidator.class.getName() + "@"));
     }
 
     public static class SimpleTransformation<R extends ConnectRecord<R>> implements Transformation<R>  {
