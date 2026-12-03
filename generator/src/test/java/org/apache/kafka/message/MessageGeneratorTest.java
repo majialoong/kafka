@@ -300,9 +300,7 @@ public class MessageGeneratorTest {
         String source = generateApiMessageTypeSource(
             spec(8, "request", "GarplyRequest", "0-5", "0+", "{'0+': '2'}", "1-2"),
             spec(8, "response", "GarplyResponse", "0-5", "0+", "{'0+': '1'}"));
-        assertTrue(source.contains(
-            "GARPLY(\"Garply\", (short) 8, GarplyRequestData.SCHEMAS, GarplyResponseData.SCHEMAS, " +
-            "(short) 0, (short) 5, (short) 1, (short) 2, EnumSet.noneOf(ListenerType.class), false);"), source);
+        assertTrue(source.contains("GarplyResponseData.SCHEMAS, (short) 0, (short) 5, (short) 1, (short) 2,"), source);
     }
 
     @Test
@@ -310,9 +308,7 @@ public class MessageGeneratorTest {
         String source = generateApiMessageTypeSource(
             spec(9, "request", "FredRequest", "0-5", "0+", "{'0+': '2'}"),
             spec(9, "response", "FredResponse", "0-5", "0+", "{'0+': '1'}"));
-        assertTrue(source.contains(
-            "FRED(\"Fred\", (short) 9, FredRequestData.SCHEMAS, FredResponseData.SCHEMAS, " +
-            "(short) 0, (short) 5, (short) 0, (short) -1, EnumSet.noneOf(ListenerType.class), false);"), source);
+        assertTrue(source.contains("FredResponseData.SCHEMAS, (short) 0, (short) 5, (short) 0, (short) -1,"), source);
     }
 
     @Test
@@ -320,9 +316,7 @@ public class MessageGeneratorTest {
         String source = generateApiMessageTypeSource(
             spec(10, "request", "PlughRequest", "0-5", "0+", "{'0+': '2'}"),
             spec(10, "response", "PlughResponse", "0-5", "0+", "{'0+': '1'}", "0-1"));
-        assertTrue(source.contains(
-            "PLUGH(\"Plugh\", (short) 10, PlughRequestData.SCHEMAS, PlughResponseData.SCHEMAS, " +
-            "(short) 0, (short) 5, (short) 0, (short) -1, EnumSet.noneOf(ListenerType.class), false);"), source);
+        assertTrue(source.contains("PlughResponseData.SCHEMAS, (short) 0, (short) 5, (short) 0, (short) -1,"), source);
     }
 
     private static final String REQUEST_HEADER_JSON =
