@@ -381,16 +381,16 @@ public class DefaultRecordBatch extends AbstractRecordBatch implements MutableRe
      */
     @Override
     public CloseableIterator<Record> skipValueIterator(BufferSupplier bufferSupplier,
-                                                      int maxRecordBodySize,
-                                                      LongPredicate keyFilter,
-                                                      Consumer<ByteBuffer> keyConsumer) {
+                                                       int maxRecordBodySize,
+                                                       LongPredicate keyFilter,
+                                                       Consumer<ByteBuffer> keyConsumer) {
         Objects.requireNonNull(keyFilter, "keyFilter");
         Objects.requireNonNull(keyConsumer, "keyConsumer");
         if (count() == 0)
             return CloseableIterator.wrap(Collections.emptyIterator());
 
         if (!isCompressed())
-            return super.skipValueIterator(bufferSupplier, maxRecordBodySize, keyFilter, keyConsumer);
+            return MutableRecordBatch.super.skipValueIterator(bufferSupplier, maxRecordBodySize, keyFilter, keyConsumer);
 
         ByteBuffer keyChunk = bufferSupplier.get(KEY_CHUNK_SIZE);
         boolean success = false;

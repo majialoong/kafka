@@ -274,6 +274,37 @@ public class DefaultRecordTest {
         }
     }
 
+    @Test
+    public void testPartialKeyChunksAcceptsNonCanonicalSizeVarintAndNonPositiveSkip() throws Exception {
+        ByteBuffer canonical = serializeForKeyChunks(new SimpleRecord("key".getBytes(), "value".getBytes()));
+        int bodySize = ByteUtils.readVarint(canonical);
+        int zigZag = bodySize << 1;
+        ByteBuffer overlong = ByteBuffer.allocate(2 + canonical.remaining());
+        overlong.put((byte) ((zigZag & 0x7F) | 0x80));
+        overlong.put((byte) (zigZag >>> 7));
+        overlong.put(canonical).flip();
+
+        DefaultRecord expected;
+        try (InputStream fullInput = new ByteBufferInputStream(overlong.duplicate())) {
+            expected = DefaultRecord.readFrom(fullInput, 37, 41, 0, null, Records.SOFT_MAX_ARRAY_LENGTH);
+        }
+        MessageDigest digest = MessageDigest.getInstance("MD5");
+        try (InputStream partialInput = new ByteBufferInputStream(overlong.duplicate())) {
+            DefaultRecord.RecordBodyInputStream body = new DefaultRecord.RecordBodyInputStream(partialInput);
+            assertEquals(0L, body.skip(0));
+            assertEquals(0L, body.skip(-1));
+            PartialDefaultRecord actual = DefaultRecord.readPartiallyFrom(body, 37, 41, 0, null,
+                Records.SOFT_MAX_ARRAY_LENGTH, offset -> true, ByteBuffer.allocate(4), digest::update);
+            assertEquals(0L, body.skip(-1));
+            assertEquals(expected.sizeInBytes(), actual.sizeInBytes());
+            assertEquals(expected.offset(), actual.offset());
+            assertEquals(expected.keySize(), actual.keySize());
+            assertEquals(expected.valueSize(), actual.valueSize());
+            assertArrayEquals(MessageDigest.getInstance("MD5").digest("key".getBytes()), digest.digest());
+            assertEquals(-1, partialInput.read());
+        }
+    }
+
     private static ByteBuffer serializeForKeyChunks(SimpleRecord record) throws IOException {
         ByteBufferOutputStream output = new SingleByteBufferOutputStream(128);
         DefaultRecord.writeTo(new DataOutputStream(output), 17, 309, record.key(), record.value(), record.headers());

@@ -46,6 +46,7 @@ import java.nio.ByteBuffer;
 import java.security.DigestException;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.Arrays;
 import java.util.Random;
 import java.util.concurrent.TimeUnit;
 import java.util.function.LongPredicate;
@@ -66,8 +67,11 @@ public class RecordBatchKeyHashBenchmark {
     @Param({"16", "8192"})
     private int keySize;
 
-    @Param({"1024", "65536"})
+    @Param({"1024", "65536", "1048576"})
     private int valueSize;
+
+    @Param({"RANDOM", "ONES"})
+    private BaseRecordBatchBenchmark.Bytes bytes = BaseRecordBatchBenchmark.Bytes.RANDOM;
 
     // Hash either every record or only the last record in the batch.
     @Param({"0", "31"})
@@ -87,7 +91,11 @@ public class RecordBatchKeyHashBenchmark {
             byte[] key = new byte[keySize];
             byte[] value = new byte[valueSize];
             random.nextBytes(key);
-            random.nextBytes(value);
+            if (bytes == BaseRecordBatchBenchmark.Bytes.ONES) {
+                Arrays.fill(value, (byte) 1);
+            } else {
+                random.nextBytes(value);
+            }
             records[i] = new SimpleRecord(i, key, value);
         }
         MemoryRecords memoryRecords = MemoryRecords.withRecords(RecordBatch.MAGIC_VALUE_V2, 0L,

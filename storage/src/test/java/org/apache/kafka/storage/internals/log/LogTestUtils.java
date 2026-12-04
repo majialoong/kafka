@@ -688,6 +688,7 @@ public class LogTestUtils {
         
         @Override
         public void put(ByteBuffer key, long offset) {
+            ensureNoPendingKey();
             latestOff = offset;
             map.put(new String(Utils.readBytes(key.duplicate()), StandardCharsets.UTF_8), offset);
         }
@@ -701,13 +702,20 @@ public class LogTestUtils {
 
         @Override
         public void putKey(long offset) {
-            put(ByteBuffer.wrap(pendingKey.toByteArray()), offset);
+            byte[] key = pendingKey.toByteArray();
             pendingKey.reset();
+            put(ByteBuffer.wrap(key), offset);
         }
         
         @Override
         public long get(ByteBuffer key) {
+            ensureNoPendingKey();
             return map.getOrDefault(new String(Utils.readBytes(key.duplicate()), StandardCharsets.UTF_8), -1L);
+        }
+
+        private void ensureNoPendingKey() {
+            if (pendingKey.size() > 0)
+                throw new IllegalStateException("Complete the pending key with putKey or discard it with clear before calling put or get");
         }
         
         @Override

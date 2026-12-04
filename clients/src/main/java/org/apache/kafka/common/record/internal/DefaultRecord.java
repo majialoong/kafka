@@ -430,15 +430,15 @@ public class DefaultRecord implements Record {
     }
 
     private static PartialDefaultRecord readPartialBody(InputStream input,
-                                                      int sizeInBytes,
-                                                      long baseOffset,
-                                                      long baseTimestamp,
-                                                      int baseSequence,
-                                                      Long logAppendTime,
-                                                      boolean normalizeNullSizes,
-                                                      LongPredicate keyFilter,
-                                                      ByteBuffer keyChunk,
-                                                      Consumer<ByteBuffer> keyConsumer) throws IOException {
+                                                        int sizeInBytes,
+                                                        long baseOffset,
+                                                        long baseTimestamp,
+                                                        int baseSequence,
+                                                        Long logAppendTime,
+                                                        boolean normalizeNullSizes,
+                                                        LongPredicate keyFilter,
+                                                        ByteBuffer keyChunk,
+                                                        Consumer<ByteBuffer> keyConsumer) throws IOException {
         try {
             byte attributes = (byte) input.read();
             long timestampDelta = ByteUtils.readVarlong(input);
@@ -564,6 +564,8 @@ public class DefaultRecord implements Record {
 
         @Override
         public long skip(long length) throws IOException {
+            if (length <= 0 || remaining == 0)
+                return 0;
             long toSkip = Math.min(length, remaining);
             long skipped = input.skip(toSkip);
             if (skipped < 0 || skipped > toSkip)

@@ -2131,7 +2131,7 @@ public class LogCleanerTest {
 
     // The key-hash fixture has no transactions or offset gaps and fits entirely in the map.
     private void buildOffsetMapFromFullRecords(UnifiedLog log, long start, long end, OffsetMap map,
-                                              CleanerStats stats) throws DigestException {
+                                               CleanerStats stats) throws DigestException {
         map.clear();
         for (LogSegment segment : log.logSegments(start, end)) {
             for (Record record : segment.log().records()) {

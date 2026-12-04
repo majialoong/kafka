@@ -23,6 +23,7 @@ import org.apache.kafka.common.utils.internals.CloseableIterator;
 
 import java.nio.ByteBuffer;
 import java.util.Iterator;
+import java.util.Objects;
 import java.util.function.Consumer;
 import java.util.function.LongPredicate;
 
@@ -91,8 +92,31 @@ public interface MutableRecordBatch extends RecordBatch {
      *
      * @return The closeable iterator
      */
-    CloseableIterator<Record> skipValueIterator(BufferSupplier bufferSupplier,
-                                               int maxRecordBodySize,
-                                               LongPredicate keyFilter,
-                                               Consumer<ByteBuffer> keyConsumer);
+    default CloseableIterator<Record> skipValueIterator(BufferSupplier bufferSupplier,
+                                                        int maxRecordBodySize,
+                                                        LongPredicate keyFilter,
+                                                        Consumer<ByteBuffer> keyConsumer) {
+        Objects.requireNonNull(keyFilter, "keyFilter");
+        Objects.requireNonNull(keyConsumer, "keyConsumer");
+        CloseableIterator<Record> iterator = streamingIterator(bufferSupplier, maxRecordBodySize);
+        return new CloseableIterator<>() {
+            @Override
+            public boolean hasNext() {
+                return iterator.hasNext();
+            }
+
+            @Override
+            public Record next() {
+                Record record = iterator.next();
+                if (record.keySize() > 0 && keyFilter.test(record.offset()))
+                    keyConsumer.accept(record.key());
+                return record;
+            }
+
+            @Override
+            public void close() {
+                iterator.close();
+            }
+        };
+    }
 }
