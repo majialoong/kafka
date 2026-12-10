@@ -60,18 +60,12 @@ public class DescribeUserScramCredentialsRequest extends AbstractRequest {
     }
 
     @Override
-    public AbstractResponse getErrorResponse(int throttleTimeMs, Throwable e) {
+    public DescribeUserScramCredentialsResponse getErrorResponse(int throttleTimeMs, Throwable e) {
         ApiError apiError = ApiError.fromThrowable(e);
         DescribeUserScramCredentialsResponseData response = new DescribeUserScramCredentialsResponseData()
                 .setThrottleTimeMs(throttleTimeMs)
                 .setErrorCode(apiError.error().code())
                 .setErrorMessage(apiError.message());
-
-        data.users().forEach(__ ->
-            response.results().add(new DescribeUserScramCredentialsResponseData.DescribeUserScramCredentialsResult()
-                .setErrorCode(apiError.error().code())
-                .setErrorMessage(apiError.message()))
-        );
         return new DescribeUserScramCredentialsResponse(response);
     }
 }

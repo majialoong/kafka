@@ -21,6 +21,7 @@ import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.protocol.Readable;
 
+import java.util.EnumMap;
 import java.util.Map;
 
 public class DescribeUserScramCredentialsResponse extends AbstractResponse {
@@ -49,7 +50,10 @@ public class DescribeUserScramCredentialsResponse extends AbstractResponse {
 
     @Override
     public Map<Errors, Integer> errorCounts() {
-        return errorCounts(data.results().stream().map(r -> Errors.forCode(r.errorCode())));
+        Map<Errors, Integer> counts = new EnumMap<>(Errors.class);
+        updateErrorCounts(counts, Errors.forCode(data.errorCode()));
+        data.results().forEach(r -> updateErrorCounts(counts, Errors.forCode(r.errorCode())));
+        return counts;
     }
 
     public static DescribeUserScramCredentialsResponse parse(Readable readable, short version) {

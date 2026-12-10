@@ -46,6 +46,18 @@ class DescribeUserScramCredentialsRequestNotAuthorizedTest extends BaseRequestTe
 
     val error = response.data.errorCode
     assertEquals(Errors.CLUSTER_AUTHORIZATION_FAILED.code, error, "Expected not authorized error")
+    assertTrue(response.data.results.isEmpty)
+  }
+
+  @Test
+  def testDescribeWithNullNotAuthorized(): Unit = {
+    val request = new DescribeUserScramCredentialsRequest.Builder(
+      new DescribeUserScramCredentialsRequestData().setUsers(null)).build()
+    val response = sendDescribeUserScramCredentialsRequest(request)
+
+    val error = response.data.errorCode
+    assertEquals(Errors.CLUSTER_AUTHORIZATION_FAILED.code, error, "Expected not authorized error")
+    assertTrue(response.data.results.isEmpty)
   }
 
   private def sendDescribeUserScramCredentialsRequest(request: DescribeUserScramCredentialsRequest, socketServer: SocketServer = adminSocketServer): DescribeUserScramCredentialsResponse = {

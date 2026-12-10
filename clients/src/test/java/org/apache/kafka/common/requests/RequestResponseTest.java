@@ -448,6 +448,18 @@ public class RequestResponseTest {
         checkDescribeConfigsResponseVersions();
         // ElectLeaders
         checkRequest(createElectLeadersRequestNullPartitions());
+        // DescribeUserScramCredentials
+        for (short version : ApiKeys.DESCRIBE_USER_SCRAM_CREDENTIALS.allVersions()) {
+            DescribeUserScramCredentialsRequest describeScramNullUsers = new DescribeUserScramCredentialsRequest.Builder(
+                new DescribeUserScramCredentialsRequestData().setUsers(null)).build(version);
+            checkRequest(describeScramNullUsers);
+            checkErrorResponse(describeScramNullUsers, unknownServerException);
+
+            DescribeUserScramCredentialsRequest describeScramEmptyUsers = new DescribeUserScramCredentialsRequest.Builder(
+                new DescribeUserScramCredentialsRequestData()).build(version);
+            checkRequest(describeScramEmptyUsers);
+            checkErrorResponse(describeScramEmptyUsers, unknownServerException);
+        }
     }
 
     @Test
