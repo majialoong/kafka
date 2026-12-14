@@ -345,7 +345,7 @@ public class ShareGroupDLQRecordFetcher {
         ByteBuffer buffer = ByteBuffer.allocate(batch.sizeInBytes());
         batch.writeTo(buffer);
         buffer.flip();
-        return (DefaultRecordBatch) MemoryRecords.readableRecords(buffer).batches().iterator().next();
+        return (DefaultRecordBatch) MemoryRecords.readableRecords(buffer).firstBatch().orElseThrow();
     }
 
     /**

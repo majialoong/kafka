@@ -137,7 +137,7 @@ public class KafkaRaftClientReconfigTest {
             Isolation.UNCOMMITTED,
             Integer.MAX_VALUE
         ).records;
-        RecordBatch batch = records.batches().iterator().next();
+        RecordBatch batch = records.firstBatch().orElseThrow();
         assertTrue(batch.isControlBatch());
         Iterator<Record> recordIterator = TestUtils.records(batch).iterator();
         Record record = recordIterator.next();
@@ -204,7 +204,7 @@ public class KafkaRaftClientReconfigTest {
             Isolation.UNCOMMITTED,
             Integer.MAX_VALUE
         ).records;
-        RecordBatch batch = records.batches().iterator().next();
+        RecordBatch batch = records.firstBatch().orElseThrow();
         assertTrue(batch.isControlBatch());
         Iterator<Record> recordIterator = TestUtils.records(batch).iterator();
         Record record = recordIterator.next();
@@ -2740,7 +2740,7 @@ public class KafkaRaftClientReconfigTest {
             Isolation.UNCOMMITTED,
             Integer.MAX_VALUE
         ).records;
-        var batch = records.batches().iterator().next();
+        var batch = records.firstBatch().orElseThrow();
         assertTrue(batch.isControlBatch());
         var recordsIterator = TestUtils.records(batch).iterator();
         var controlRecord = recordsIterator.next();
@@ -2866,7 +2866,7 @@ public class KafkaRaftClientReconfigTest {
             Isolation.UNCOMMITTED,
             Integer.MAX_VALUE
         ).records;
-        var batch = records.batches().iterator().next();
+        var batch = records.firstBatch().orElseThrow();
         assertTrue(batch.isControlBatch());
         var recordsIterator = TestUtils.records(batch).iterator();
         var controlRecord = recordsIterator.next();

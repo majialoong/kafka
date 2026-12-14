@@ -2369,15 +2369,13 @@ public class LogCleanerTest {
         log.roll();
 
         cleaner.clean(new LogToClean(log, 1, log.activeSegment().baseOffset(), false));
-        assertEquals(1, log.logSegments().get(0).log().batches().iterator().next().lastOffset(),
-            "The tombstone should be retained.");
+        assertEquals(1, log.logSegments().get(0).log().firstBatch().orElseThrow().lastOffset(), "The tombstone should be retained.");
         // Append a message and roll out another log segment.
         log.appendAsLeader(LogTestUtils.singletonRecords("1".getBytes(), Compression.NONE, "1".getBytes(),
             time.milliseconds()), 0);
         log.roll();
         cleaner.clean(new LogToClean(log, 2, log.activeSegment().baseOffset(), false));
-        assertEquals(1, log.logSegments().get(0).log().batches().iterator().next().lastOffset(),
-                "The tombstone should be retained.");
+        assertEquals(1, log.logSegments().get(0).log().firstBatch().orElseThrow().lastOffset(), "The tombstone should be retained.");
     }
 
     /**

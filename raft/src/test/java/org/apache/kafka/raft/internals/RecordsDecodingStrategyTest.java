@@ -97,12 +97,12 @@ final class RecordsDecodingStrategyTest {
 
     private static DefaultRecordBatch controlBatch() {
         MemoryRecords records = RecordsIteratorTest.buildControlRecords(ControlRecordType.KRAFT_VERSION);
-        return (DefaultRecordBatch) records.batches().iterator().next();
+        return (DefaultRecordBatch) records.firstBatch().orElseThrow();
     }
 
     private static DefaultRecordBatch dataBatch() {
         TestBatch<String> batch = new TestBatch<>(DATA_BASE_OFFSET, 1, 100L, DATA_RECORDS);
         MemoryRecords records = RecordsIteratorTest.buildRecords(CompressionType.NONE, List.of(batch));
-        return (DefaultRecordBatch) records.batches().iterator().next();
+        return (DefaultRecordBatch) records.firstBatch().orElseThrow();
     }
 }

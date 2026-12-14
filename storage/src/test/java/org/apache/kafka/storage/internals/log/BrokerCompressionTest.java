@@ -101,7 +101,7 @@ public class BrokerCompressionTest {
 
     private static RecordBatch readFirstBatch(UnifiedLog log) throws IOException {
         FetchDataInfo fetchInfo = log.read(0, 4096, FetchIsolation.LOG_END, true);
-        return fetchInfo.records.batches().iterator().next();
+        return fetchInfo.records.firstBatch().orElseThrow();
     }
 
     private static Stream<Arguments> allCompressionParameters() {

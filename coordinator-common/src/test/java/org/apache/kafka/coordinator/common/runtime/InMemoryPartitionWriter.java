@@ -104,7 +104,7 @@ public class InMemoryPartitionWriter implements PartitionWriter {
         try {
             // Copy the memory records because the coordinator runtime reuse the buffer.
             ByteBuffer buffer = ByteBuffer.allocate(batch.sizeInBytes());
-            batch.firstBatch().writeTo(buffer);
+            batch.firstBatch().orElseThrow().writeTo(buffer);
             buffer.flip();
             state.entries.add(MemoryRecords.readableRecords(buffer));
             // Increment the end offset.

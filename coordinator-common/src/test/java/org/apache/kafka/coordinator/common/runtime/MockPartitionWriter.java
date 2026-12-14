@@ -21,6 +21,7 @@ import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.errors.InvalidProducerEpochException;
 import org.apache.kafka.common.errors.RecordTooLargeException;
 import org.apache.kafka.common.record.internal.MemoryRecords;
+import org.apache.kafka.common.record.internal.RecordBatch;
 import org.apache.kafka.common.utils.MockTime;
 import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.storage.internals.log.VerificationGuard;
@@ -84,7 +85,7 @@ public class MockPartitionWriter extends InMemoryPartitionWriter {
         if (writeCount.incrementAndGet() > maxWrites)
             throw new KafkaException("Maximum number of writes reached");
 
-        if (failEndMarker && batch.firstBatch().isControlBatch())
+        if (failEndMarker && batch.firstBatch().orElseThrow().isControlBatch())
             throw new KafkaException("Couldn't write end marker.");
 
         time.sleep(10);
@@ -110,17 +111,19 @@ public class MockPartitionWriter extends InMemoryPartitionWriter {
             MemoryRecords batch,
             short transactionVersion
         ) {
+            RecordBatch firstBatch = batch.firstBatch().orElseThrow();
+
             // Track epochs for transactional data batches
-            if (batch.firstBatch().isTransactional() && !batch.firstBatch().isControlBatch()) {
-                long producerId = batch.firstBatch().producerId();
-                short producerEpoch = batch.firstBatch().producerEpoch();
+            if (firstBatch.isTransactional() && !firstBatch.isControlBatch()) {
+                long producerId = firstBatch.producerId();
+                short producerEpoch = firstBatch.producerEpoch();
                 producerEpochs.put(producerId, producerEpoch);
             }
 
             // Validate epoch for transaction markers (control batches)
-            if (batch.firstBatch().isControlBatch()) {
-                long producerId = batch.firstBatch().producerId();
-                short markerEpoch = batch.firstBatch().producerEpoch();
+            if (firstBatch.isControlBatch()) {
+                long producerId = firstBatch.producerId();
+                short markerEpoch = firstBatch.producerEpoch();
                 Short currentEpoch = producerEpochs.get(producerId);
 
                 if (currentEpoch != null) {

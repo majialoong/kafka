@@ -893,7 +893,7 @@ public class LogLoaderTest {
         assertTrue(log.logSegments().get(0).offsetIndex().entries() > 0, "The index should have been rebuilt");
         assertTrue(log.logSegments().get(0).timeIndex().entries() > 0, "The time index should have been rebuilt");
         for (int i = 0; i < numMessages; i++) {
-            assertEquals(i, LogTestUtils.readLog(log, i, 100).records.batches().iterator().next().lastOffset());
+            assertEquals(i, LogTestUtils.readLog(log, i, 100).records.firstBatch().orElseThrow().lastOffset());
             if (i == 0) {
                 assertEquals(log.logSegments().get(0).baseOffset(),
                         log.fetchOffsetByTimestamp(mockTime.milliseconds(), Optional.empty()).timestampAndOffsetOpt().get().offset);
@@ -942,7 +942,7 @@ public class LogLoaderTest {
         log = createLog(logDir, logConfig, false);
         assertEquals(numMessages, log.logEndOffset(), "Should have " + numMessages + " messages when log is reopened");
         for (int i = 0; i < numMessages; i++) {
-            assertEquals(i, LogTestUtils.readLog(log, i, 100).records.batches().iterator().next().lastOffset());
+            assertEquals(i, LogTestUtils.readLog(log, i, 100).records.firstBatch().orElseThrow().lastOffset());
             if (i == 0) {
                 assertEquals(log.logSegments().get(0).baseOffset(),
                         log.fetchOffsetByTimestamp(mockTime.milliseconds(), Optional.empty()).timestampAndOffsetOpt().get().offset);

@@ -34,7 +34,6 @@ import org.apache.kafka.common.record.internal.Records;
 import org.apache.kafka.common.resource.ResourceType;
 
 import java.nio.ByteBuffer;
-import java.util.Iterator;
 import java.util.Optional;
 import java.util.function.Predicate;
 
@@ -83,10 +82,8 @@ public final class RequestUtils {
     static boolean flag(ProduceRequest request, Predicate<RecordBatch> predicate) {
         for (ProduceRequestData.TopicProduceData tp : request.data().topicData()) {
             for (ProduceRequestData.PartitionProduceData p : tp.partitionData()) {
-                if (p.records() instanceof Records) {
-                    Iterator<? extends RecordBatch> iter = (((Records) p.records())).batchIterator();
-                    if (iter.hasNext() && predicate.test(iter.next())) return true;
-                }
+                if (p.records() instanceof Records && ((Records) p.records()).firstBatch().filter(predicate).isPresent())
+                    return true;
             }
         }
         return false;

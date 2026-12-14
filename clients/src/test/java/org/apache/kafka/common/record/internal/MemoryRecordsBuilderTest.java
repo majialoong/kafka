@@ -610,11 +610,10 @@ public class MemoryRecordsBuilderTest {
         builder.append(100L, "1".getBytes(), null);
         builder.append(150L, "2".getBytes(), "2".getBytes());
 
-        MemoryRecords records = builder.build();
-        List<MutableRecordBatch> batches = TestUtils.toList(records.batches());
-        assertEquals(OptionalLong.of(deleteHorizon), batches.get(0).deleteHorizonMs());
+        RecordBatch batch = builder.build().firstBatch().orElseThrow();
+        assertEquals(OptionalLong.of(deleteHorizon), batch.deleteHorizonMs());
 
-        CloseableIterator<Record> recordIterator = batches.get(0).streamingIterator(BufferSupplier.create());
+        CloseableIterator<Record> recordIterator = batch.streamingIterator(BufferSupplier.create());
         Record record = recordIterator.next();
         assertEquals(50L, record.timestamp());
         record = recordIterator.next();

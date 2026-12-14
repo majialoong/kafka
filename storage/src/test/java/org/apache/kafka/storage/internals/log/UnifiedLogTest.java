@@ -193,7 +193,7 @@ public class UnifiedLogTest {
             // Then leader epoch should be set on messages
             for (int i = 0; i < records.length; i++) {
                 FetchDataInfo read = log.read(i, 1, FetchIsolation.LOG_END, true);
-                RecordBatch batch = read.records.batches().iterator().next();
+                RecordBatch batch = read.records.firstBatch().orElseThrow();
                 assertEquals(epoch, batch.partitionLeaderEpoch(), "Should have set leader epoch");
             }
         }
@@ -1329,8 +1329,8 @@ public class UnifiedLogTest {
         log.appendAsFollower(records2, partitionLeaderEpoch);
 
         assertEquals(2, log.logEndOffset(), "Expect two records in the log");
-        assertEquals(0, log.read(0, 1, FetchIsolation.LOG_END, true).records.batches().iterator().next().lastOffset());
-        assertEquals(1, log.read(1, 1, FetchIsolation.LOG_END, true).records.batches().iterator().next().lastOffset());
+        assertEquals(0, log.read(0, 1, FetchIsolation.LOG_END, true).records.firstBatch().orElseThrow().lastOffset());
+        assertEquals(1, log.read(1, 1, FetchIsolation.LOG_END, true).records.firstBatch().orElseThrow().lastOffset());
 
         // roll so that active segment is empty
         log.roll();
@@ -1344,7 +1344,7 @@ public class UnifiedLogTest {
                 2L, partitionLeaderEpoch);
         log.appendAsFollower(records3, partitionLeaderEpoch);
         assertTrue(log.activeSegment().offsetIndex().maxEntries() > 1);
-        assertEquals(2, log.read(2, 1, FetchIsolation.LOG_END, true).records.batches().iterator().next().lastOffset());
+        assertEquals(2, log.read(2, 1, FetchIsolation.LOG_END, true).records.firstBatch().orElseThrow().lastOffset());
         assertEquals(2, log.numberOfSegments(), "Expect two segments.");
     }
 
@@ -2451,7 +2451,7 @@ public class UnifiedLogTest {
         }
 
         for (int i = 0; i < values.length; i++) {
-            RecordBatch read = log.read(i, 1, FetchIsolation.LOG_END, true).records.batches().iterator().next();
+            RecordBatch read = log.read(i, 1, FetchIsolation.LOG_END, true).records.firstBatch().orElseThrow();
             assertEquals(i, read.lastOffset(), "Offset read should match order appended.");
             Record actual = TestUtils.records(read).get(0);
             assertNull(actual.key(), "Key should be null");
@@ -2521,7 +2521,7 @@ public class UnifiedLogTest {
         log.logSegments().get(0).truncateTo(1);
 
         assertEquals(log.logEndOffset() - 1,
-                log.read(1, 200, FetchIsolation.LOG_END, true).records.batches().iterator().next().lastOffset(),
+                log.read(1, 200, FetchIsolation.LOG_END, true).records.firstBatch().orElseThrow().lastOffset(),
                 "A read should now return the last message in the log");
     }
 
@@ -3040,8 +3040,7 @@ public class UnifiedLogTest {
         // do successive reads to ensure all our messages are there
         long offset = 0L;
         for (int i = 0; i < numMessages; i++) {
-            Iterable<? extends RecordBatch> batches = log.read(offset, 1024 * 1024, FetchIsolation.LOG_END, true).records.batches();
-            RecordBatch head = batches.iterator().next();
+            RecordBatch head = log.read(offset, 1024 * 1024, FetchIsolation.LOG_END, true).records.firstBatch().orElseThrow();
             assertEquals(offset, head.lastOffset(), "Offsets not equal");
 
             Record expected = TestUtils.records(messageSets[i]).iterator().next();
@@ -4550,7 +4549,7 @@ public class UnifiedLogTest {
 
         assertEquals(1, log.numberOfSegments());
 
-        long firstBatchBaseOffset = records.get(0).batches().iterator().next().baseOffset();
+        long firstBatchBaseOffset = records.get(0).firstBatch().orElseThrow().baseOffset();
         assertEquals(firstBatchBaseOffset, log.activeSegment().baseOffset());
         verifyRecordsInLog(log, allRecordsBeforeSplit);
 

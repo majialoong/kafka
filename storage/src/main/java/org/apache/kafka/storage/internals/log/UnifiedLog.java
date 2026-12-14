@@ -1205,7 +1205,7 @@ public class UnifiedLog implements AutoCloseable {
                                     // one example: fetching from log start offset on the leader which is not batch aligned,
                                     // which may happen as a result of AdminClient#deleteRecords()
                                     boolean hasFirstOffset = appendInfo.firstOffset() != UnifiedLog.UNKNOWN_OFFSET;
-                                    long firstOffset = hasFirstOffset ? appendInfo.firstOffset() : records.batches().iterator().next().baseOffset();
+                                    long firstOffset = hasFirstOffset ? appendInfo.firstOffset() : records.firstBatch().orElseThrow().baseOffset();
 
                                     String firstOrLast = hasFirstOffset ? "First offset" : "Last offset of the first batch";
                                     List<String> offsets = new ArrayList<>();

@@ -984,7 +984,7 @@ class KafkaRaftClientTest {
             Isolation.UNCOMMITTED,
             Integer.MAX_VALUE
         ).records;
-        RecordBatch batch = records.batches().iterator().next();
+        RecordBatch batch = records.firstBatch().orElseThrow();
         assertTrue(batch.isControlBatch());
 
         Record expectedRecord = TestUtils.records(batch).get(0);
@@ -1037,7 +1037,7 @@ class KafkaRaftClientTest {
             Isolation.UNCOMMITTED,
             Integer.MAX_VALUE
         ).records;
-        RecordBatch batch = records.batches().iterator().next();
+        RecordBatch batch = records.firstBatch().orElseThrow();
         assertTrue(batch.isControlBatch());
 
         Record expectedRecord = TestUtils.records(batch).get(0);

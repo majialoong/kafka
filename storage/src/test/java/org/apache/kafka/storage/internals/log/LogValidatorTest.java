@@ -1283,7 +1283,7 @@ public class LogValidatorTest {
         );
         MemoryRecords validatedRecords = result.validatedRecords();
         assertEquals(1, TestUtils.toList(validatedRecords.batches()).size());
-        assertFalse(TestUtils.toList(validatedRecords.batches()).get(0).isCompressed());
+        assertFalse(validatedRecords.firstBatch().orElseThrow().isCompressed());
     }
 
     @Test
@@ -2120,8 +2120,7 @@ public class LogValidatorTest {
         long now = mockTime.milliseconds();
         for (RecordBatch batch : validatedRecords.batches())
             validateLogAppendTime(now, 1234L, batch);
-        assertTrue(validatedRecords.batches().iterator().next().isValid(),
-                "MessageSet should still valid");
+        assertTrue(validatedRecords.firstBatch().orElseThrow().isValid(), "MessageSet should still valid");
         assertEquals(now, validatedResults.maxTimestampMs(),
                 "Max timestamp should be " + now);
         assertFalse(validatedResults.messageSizeMaybeChanged(),
@@ -2161,8 +2160,7 @@ public class LogValidatorTest {
                 "message set size should not change");
         long now = mockTime.milliseconds();
         validatedRecords.batches().forEach(batch -> validateLogAppendTime(now, -1, batch));
-        assertTrue(validatedRecords.batches().iterator().next().isValid(),
-                "MessageSet should still valid");
+        assertTrue(validatedRecords.firstBatch().orElseThrow().isValid(), "MessageSet should still valid");
         assertEquals(now, validatedResults.maxTimestampMs(), String.format("Max timestamp should be %d", now));
         assertTrue(validatedResults.messageSizeMaybeChanged(),
                 "Message size may have been changed");

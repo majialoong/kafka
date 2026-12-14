@@ -22,12 +22,9 @@ import org.apache.kafka.common.compress.Compression
 import org.apache.kafka.common.record.internal.{MemoryRecords, RecordBatch, SimpleRecord}
 import org.apache.kafka.server.network.BrokerEndPoint
 
-import scala.jdk.CollectionConverters._
-
 object FetcherThreadTestUtils {
   def mkBatch(baseOffset: Long, leaderEpoch: Int, records: SimpleRecord*): RecordBatch = {
-    MemoryRecords.withRecords(baseOffset, Compression.NONE, leaderEpoch, records: _*)
-      .batches.asScala.head
+    MemoryRecords.withRecords(baseOffset, Compression.NONE, leaderEpoch, records: _*).firstBatch.orElseThrow()
   }
 
   def initialFetchState(topicId: Option[Uuid], fetchOffset: Long, leaderEpoch: Int): InitialFetchState = {

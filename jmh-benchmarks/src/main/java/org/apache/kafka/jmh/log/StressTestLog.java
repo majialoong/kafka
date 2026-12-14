@@ -19,7 +19,6 @@ package org.apache.kafka.jmh.log;
 import org.apache.kafka.clients.consumer.OffsetOutOfRangeException;
 import org.apache.kafka.common.compress.Compression;
 import org.apache.kafka.common.config.TopicConfig;
-import org.apache.kafka.common.record.internal.FileLogInputStream;
 import org.apache.kafka.common.record.internal.FileRecords;
 import org.apache.kafka.common.record.internal.MemoryRecords;
 import org.apache.kafka.common.record.internal.RecordBatch;
@@ -201,7 +200,7 @@ public class StressTestLog {
                 Records records = fetchDataInfo.records;
 
                 if (records instanceof FileRecords && records.sizeInBytes() > 0) {
-                    FileLogInputStream.FileChannelRecordBatch first = ((FileRecords) records).batches().iterator().next();
+                    RecordBatch first = records.firstBatch().orElseThrow();
                     if (first.lastOffset() != currentOffset) {
                         throw new RuntimeException("Expected to read the message at offset " + currentOffset);
                     }

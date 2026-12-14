@@ -37,7 +37,6 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Iterator;
 import java.util.List;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -597,7 +596,7 @@ public class BatchAccumulator<T> implements Closeable {
         }
 
         private void validateConstruction() {
-            Objects.requireNonNull(data.firstBatch(), "Expected memory records to contain one batch");
+            data.firstBatch().orElseThrow(() -> new NullPointerException("Expected memory records to contain one batch"));
 
             if (numRecords <= 0) {
                 throw new IllegalArgumentException(
@@ -615,10 +614,9 @@ public class BatchAccumulator<T> implements Closeable {
         }
 
         public long appendTimestamp() {
-            // 1. firstBatch is not null because data has one and only one batch
-            // 2. maxTimestamp is the append time of the batch. This needs to be changed
-            //    to return the LastContainedLogTimestamp of the SnapshotHeaderRecord
-            return data.firstBatch().maxTimestamp();
+            // maxTimestamp is the append time of the batch. This needs to be changed
+            // to return the LastContainedLogTimestamp of the SnapshotHeaderRecord
+            return data.firstBatch().orElseThrow().maxTimestamp();
         }
 
         public boolean drainable(long drainOffset) {

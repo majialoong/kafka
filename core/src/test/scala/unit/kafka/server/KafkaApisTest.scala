@@ -4703,7 +4703,7 @@ class KafkaApisTest extends Logging {
     assertEquals(hw, partitionData.highWatermark)
     assertEquals(-1, partitionData.lastStableOffset)
     assertEquals(0, partitionData.logStartOffset)
-    assertEquals(timestamp, FetchResponse.recordsOrFail(partitionData).batches.iterator.next.maxTimestamp)
+    assertEquals(timestamp, FetchResponse.recordsOrFail(partitionData).firstBatch.orElseThrow().maxTimestamp)
     assertNull(partitionData.abortedTransactions)
   }
 

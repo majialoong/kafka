@@ -66,6 +66,19 @@ class AbstractRecordsTest {
         }
     }
 
+    @Test
+    void testFirstBatchReturnsEmptyOptionalWhenNoBatches() {
+        Records records = records();
+        assertTrue(records.firstBatch().isEmpty());
+    }
+
+    @Test
+    void testFirstBatchWithMultipleBatches() {
+        RecordBatch first = mock(RecordBatch.class);
+        Records records = records(first, mock(RecordBatch.class));
+        assertSame(first, records.firstBatch().orElseThrow());
+    }
+
     @ParameterizedTest
     @EnumSource(CompressionType.class)
     void testRecordsAcrossBatches(CompressionType compressionType) {

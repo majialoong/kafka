@@ -355,6 +355,7 @@ public class FileRecordsTest {
         assertEquals(Collections.singletonList(batch), batches(slice));
         Records slice2 = fileRecords.slice(start, size - 1);
         assertEquals(Collections.emptyList(), batches(slice2));
+        assertTrue(slice2.firstBatch().isEmpty());
     }
 
     /**
@@ -362,7 +363,7 @@ public class FileRecordsTest {
      */
     @Test
     public void testTruncate() throws IOException {
-        RecordBatch batch = batches(fileRecords).get(0);
+        RecordBatch batch = fileRecords.firstBatch().orElseThrow();
         int end = fileRecords.searchForOffsetFromPosition(1, 0).position;
         fileRecords.truncateTo(end);
         assertEquals(Collections.singletonList(batch), batches(fileRecords));

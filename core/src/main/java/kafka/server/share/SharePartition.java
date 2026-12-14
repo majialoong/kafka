@@ -786,9 +786,7 @@ public class SharePartition implements AutoCloseable {
         int maxRecordsToAcquire = lastOffsetAndMaxRecords.maxRecords();
         final long lastOffsetToAcquire = lastOffsetAndMaxRecords.lastOffset();
 
-        // We require the first batch of records to get the base offset. Stop parsing further
-        // batches.
-        RecordBatch firstBatch = fetchPartitionData.records.batches().iterator().next();
+        RecordBatch firstBatch = fetchPartitionData.records.firstBatch().orElseThrow();
         lock.writeLock().lock();
         try {
             long baseOffset = firstBatch.baseOffset();

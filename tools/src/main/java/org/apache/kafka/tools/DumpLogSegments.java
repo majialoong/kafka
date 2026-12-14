@@ -231,7 +231,7 @@ public class DumpLogSegments {
                 }
 
                 FileRecords slice = fileRecords.slice(entry.position(), maxMessageSize);
-                long firstBatchLastOffset = slice.batches().iterator().next().lastOffset();
+                long firstBatchLastOffset = slice.firstBatch().orElseThrow().lastOffset();
                 if (firstBatchLastOffset != entry.offset()) {
                     Map<Long, Long> mismatchesByOffset = misMatchesForIndexFilesMap
                         .computeIfAbsent(file.getAbsolutePath(), k -> new TreeMap<>(java.util.Collections.reverseOrder()));

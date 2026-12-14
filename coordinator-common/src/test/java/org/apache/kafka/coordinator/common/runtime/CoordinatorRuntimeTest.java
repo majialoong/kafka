@@ -6028,7 +6028,7 @@ public class CoordinatorRuntimeTest {
 
         // Verify batch contains both two records
         MemoryRecords batch = writer.entries(TP).get(0);
-        RecordBatch recordBatch = batch.firstBatch();
+        RecordBatch recordBatch = batch.firstBatch().orElseThrow();
         assertEquals(2, recordBatch.countOrNull());
 
         // Commit and verify that writes are completed.

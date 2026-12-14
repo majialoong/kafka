@@ -691,9 +691,7 @@ public class LogSegment implements Closeable {
      */
     private void loadFirstBatchTimestamp() {
         if (rollingBasedTimestamp.isEmpty()) {
-            Iterator<FileChannelRecordBatch> iter = log.batches().iterator();
-            if (iter.hasNext())
-                rollingBasedTimestamp = OptionalLong.of(iter.next().maxTimestamp());
+            log.firstBatch().ifPresent(batch -> rollingBasedTimestamp = OptionalLong.of(batch.maxTimestamp()));
         }
     }
 

@@ -286,8 +286,7 @@ class ShareGroupDLQRecordFetcherTest {
     public void testBatchesStartingBeyondEndOffsetAreNotLoaded() throws Exception {
         // A read returns up to maxFetchBytes of batches, far more than the one record wanted. A batch that starts
         // beyond endOffset must not be loaded - visiting a file-backed batch reads its body from the log.
-        RecordBatch wanted = MemoryRecords.withRecords(0L, Compression.NONE, record("k0", "v0"), record("k1", "v1"))
-            .batches().iterator().next();
+        RecordBatch wanted = MemoryRecords.withRecords(0L, Compression.NONE, record("k0", "v0"), record("k1", "v1")).firstBatch().orElseThrow();
         RecordBatch beyond1 = mockBatch(2L, 3L);
         RecordBatch beyond2 = mockBatch(4L, 5L);
         whenReadAsync(done(successWithBatches(wanted, beyond1, beyond2)));
@@ -309,8 +308,7 @@ class ShareGroupDLQRecordFetcherTest {
         // Skipping a batch beyond endOffset must not end the scan: a wanted batch that follows it is still found,
         // so the result does not depend on the order the batches were returned in.
         RecordBatch beyond = mockBatch(10L, 11L);
-        RecordBatch wanted = MemoryRecords.withRecords(0L, Compression.NONE, record("k0", "v0"), record("k1", "v1"))
-            .batches().iterator().next();
+        RecordBatch wanted = MemoryRecords.withRecords(0L, Compression.NONE, record("k0", "v0"), record("k1", "v1")).firstBatch().orElseThrow();
         whenReadAsync(done(successWithBatches(beyond, wanted)));
 
         Map<Long, Record> result = fetch(param(0L, 1L));
@@ -706,7 +704,7 @@ class ShareGroupDLQRecordFetcherTest {
     private static Records corruptedLengthBatch() throws Exception {
         // A normal single-record gzip batch, to source real header + compressed record bytes from.
         MemoryRecords source = MemoryRecords.withRecords(Compression.gzip().build(), record("k", "v"));
-        DefaultRecordBatch batch = (DefaultRecordBatch) source.batches().iterator().next();
+        DefaultRecordBatch batch = (DefaultRecordBatch) source.firstBatch().orElseThrow();
 
         // Decompress the record region to plain bytes.
         ByteArrayOutputStream plainOut = new ByteArrayOutputStream();

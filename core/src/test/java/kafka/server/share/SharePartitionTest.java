@@ -6859,7 +6859,7 @@ public class SharePartitionTest {
             ShareAcquireMode.BATCH_OPTIMIZED,
             BATCH_SIZE,
             MAX_FETCH_RECORDS,
-            records.batches().iterator().next().baseOffset(),
+            records.firstBatch().orElseThrow().baseOffset(),
             fetchPartitionData(records),
             FETCH_ISOLATION_HWM), 10);
 
@@ -6927,7 +6927,7 @@ public class SharePartitionTest {
             ShareAcquireMode.BATCH_OPTIMIZED,
             BATCH_SIZE,
             MAX_FETCH_RECORDS,
-            records.batches().iterator().next().baseOffset(),
+            records.firstBatch().orElseThrow().baseOffset(),
             fetchPartitionData(records),
             FETCH_ISOLATION_HWM), 10);
 
@@ -6994,7 +6994,7 @@ public class SharePartitionTest {
             ShareAcquireMode.BATCH_OPTIMIZED,
             BATCH_SIZE,
             MAX_FETCH_RECORDS,
-            records.batches().iterator().next().baseOffset(),
+            records.firstBatch().orElseThrow().baseOffset(),
             fetchPartitionData(records),
             FETCH_ISOLATION_HWM), 10);
 
@@ -9274,8 +9274,8 @@ public class SharePartitionTest {
             new AcquiredRecords().setFirstOffset(20).setLastOffset(25).setDeliveryCount((short) 1)
         );
         List<RecordBatch> recordBatches1 = List.of(
-            memoryRecordsBuilder(2, 3).build().batches().iterator().next(),
-            memoryRecordsBuilder(12, 3).build().batches().iterator().next()
+            memoryRecordsBuilder(2, 3).build().firstBatch().orElseThrow(),
+            memoryRecordsBuilder(12, 3).build().firstBatch().orElseThrow()
         );
         assertEquals(
             List.of(
@@ -9293,8 +9293,8 @@ public class SharePartitionTest {
             new AcquiredRecords().setFirstOffset(31).setLastOffset(40).setDeliveryCount((short) 3)
         );
         List<RecordBatch> recordBatches2 = List.of(
-            memoryRecordsBuilder(5, 21).build().batches().iterator().next(),
-            memoryRecordsBuilder(31, 5).build().batches().iterator().next()
+            memoryRecordsBuilder(5, 21).build().firstBatch().orElseThrow(),
+            memoryRecordsBuilder(31, 5).build().firstBatch().orElseThrow()
         );
         assertEquals(
             List.of(
@@ -9312,8 +9312,8 @@ public class SharePartitionTest {
             new AcquiredRecords().setFirstOffset(0).setLastOffset(19).setDeliveryCount((short) 1)
         );
         List<RecordBatch> recordBatches3 = List.of(
-            memoryRecordsBuilder(8, 1).build().batches().iterator().next(),
-            memoryRecordsBuilder(18, 1).build().batches().iterator().next()
+            memoryRecordsBuilder(8, 1).build().firstBatch().orElseThrow(),
+            memoryRecordsBuilder(18, 1).build().firstBatch().orElseThrow()
         );
 
         assertEquals(
@@ -9348,9 +9348,9 @@ public class SharePartitionTest {
         // We won't be utilizing the aborted transactions passed in fetchPartitionData.
         when(sharePartition.fetchAbortedTransactionRecordBatches(fetchPartitionData.records.batches(), fetchPartitionData.abortedTransactions.get())).thenReturn(
             List.of(
-                memoryRecordsBuilder(10, 5).build().batches().iterator().next(),
-                memoryRecordsBuilder(58, 10).build().batches().iterator().next(),
-                memoryRecordsBuilder(70, 5).build().batches().iterator().next()
+                memoryRecordsBuilder(10, 5).build().firstBatch().orElseThrow(),
+                memoryRecordsBuilder(58, 10).build().firstBatch().orElseThrow(),
+                memoryRecordsBuilder(70, 5).build().firstBatch().orElseThrow()
             )
         );
 
@@ -12533,7 +12533,7 @@ public class SharePartitionTest {
     }
 
     private List<AcquiredRecords> fetchAcquiredRecords(SharePartition sharePartition, Records records, long logStartOffset, int expectedOffsetCount) {
-        return fetchAcquiredRecords(sharePartition, records, records.batches().iterator().next().baseOffset(), logStartOffset, expectedOffsetCount);
+        return fetchAcquiredRecords(sharePartition, records, records.firstBatch().orElseThrow().baseOffset(), logStartOffset, expectedOffsetCount);
     }
 
     private List<AcquiredRecords> fetchAcquiredRecords(SharePartition sharePartition, Records records, long fetchOffset, long logStartOffset, int expectedOffsetCount) {
@@ -12554,7 +12554,7 @@ public class SharePartitionTest {
             ShareAcquireMode.BATCH_OPTIMIZED,
             BATCH_SIZE,
             MAX_FETCH_RECORDS,
-            records.batches().iterator().next().baseOffset(),
+            records.firstBatch().orElseThrow().baseOffset(),
             fetchPartitionData(records),
             FETCH_ISOLATION_HWM);
         return fetchAcquiredRecords(shareAcquiredRecords, expectedOffsetCount);

@@ -79,7 +79,12 @@ public interface Records extends TransferableRecords {
     AbstractIterator<? extends RecordBatch> batchIterator();
 
     /**
-     * Return the last record batch if non-empty or an empty `Optional` otherwise.
+     * Return the first record batch if non-empty or an empty {@link Optional} otherwise.
+     */
+    Optional<RecordBatch> firstBatch();
+
+    /**
+     * Return the last record batch if non-empty or an empty {@link Optional} otherwise.
      *
      * Note that this requires iterating over all the record batches and hence it's expensive.
      */

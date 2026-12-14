@@ -275,7 +275,7 @@ public class MemoryRecordsTest {
             new SimpleRecord(283843L, "key1".getBytes(), "value1".getBytes()),
             new SimpleRecord(1234L, "key2".getBytes(), "value2".getBytes())
         };
-        RecordBatch batch = MemoryRecords.withRecords(magic, compression, records).batches().iterator().next();
+        RecordBatch batch = MemoryRecords.withRecords(magic, compression, records).firstBatch().orElseThrow();
         long expectedChecksum;
         if (magic == RecordBatch.MAGIC_VALUE_V0) {
             if (compression.type() == CompressionType.NONE)

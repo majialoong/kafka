@@ -299,7 +299,7 @@ public class Cleaner {
                     // Use the base offset of the first retained batch as the new segment's base offset.
                     // We cannot use currentCleaned.readNextOffset() because compaction may leave holes
                     // in the offset sequence, so the first retained batch's base offset could be much larger.
-                    long nextBaseOffset = chunk.retained().batches().iterator().next().baseOffset();
+                    long nextBaseOffset = chunk.retained().firstBatch().orElseThrow().baseOffset();
                     currentCleaned = UnifiedLog.createNewCleanedSegment(log.dir(), log.config(), nextBaseOffset);
                     logger.info("Created new cleaned segment with base offset {} for partition {}", nextBaseOffset, log.topicPartition());
 

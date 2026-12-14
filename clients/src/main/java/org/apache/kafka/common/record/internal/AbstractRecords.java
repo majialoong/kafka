@@ -36,13 +36,10 @@ public abstract class AbstractRecords implements Records {
         return true;
     }
 
-    public RecordBatch firstBatch() {
+    @Override
+    public Optional<RecordBatch> firstBatch() {
         Iterator<? extends RecordBatch> iterator = batches().iterator();
-
-        if (!iterator.hasNext())
-            return null;
-
-        return iterator.next();
+        return iterator.hasNext() ? Optional.of(iterator.next()) : Optional.empty();
     }
 
     @Override
