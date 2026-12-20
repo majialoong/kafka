@@ -1926,9 +1926,7 @@ public class LogCleanerTest {
         log.roll();
 
         List<LogSegment> sourceSegments = log.logSegments().subList(0, 2);
-        int singleBatchSize = StreamSupport.stream(sourceSegments.get(0).log().batches().spliterator(), false)
-            .mapToInt(RecordBatch::sizeInBytes)
-            .max().orElse(0);
+        int singleBatchSize = sourceSegments.get(0).log().firstBatch().orElseThrow().sizeInBytes();
         // maxCleanedSize allows exactly 1 batch; adding a 2nd batch overflows.
         long maxCleanedSize = (long) singleBatchSize + 1L;
 
@@ -2000,9 +1998,7 @@ public class LogCleanerTest {
         log.appendAsLeader(record(1, 3), 0);
 
         List<LogSegment> sourceSegments = log.logSegments().subList(0, 2);
-        int singleBatchSize = StreamSupport.stream(sourceSegments.get(0).log().batches().spliterator(), false)
-            .mapToInt(RecordBatch::sizeInBytes)
-            .max().orElse(0);
+        int singleBatchSize = sourceSegments.get(0).log().firstBatch().orElseThrow().sizeInBytes();
         // maxCleanedSize allows exactly 1 batch; adding a 2nd batch overflows.
         long maxCleanedSize = (long) singleBatchSize + 1L;
 

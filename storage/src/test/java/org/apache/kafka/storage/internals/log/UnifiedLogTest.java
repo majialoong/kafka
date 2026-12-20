@@ -2066,7 +2066,7 @@ public class UnifiedLogTest {
 
         assertEquals(2, log.logSegments().size());
         assertEquals(1L, log.activeSegment().baseOffset());
-        assertFalse(log.activeSegment().log().batches().iterator().hasNext());
+        assertTrue(log.activeSegment().log().firstBatch().isEmpty());
         assertEquals(OptionalLong.of(1L), log.latestProducerSnapshotOffset());
 
         ProducerStateEntry lastEntry = log.producerStateManager().lastEntry(producerId).orElse(null);

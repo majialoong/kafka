@@ -33,7 +33,6 @@ import org.slf4j.Logger;
 
 import java.util.ArrayDeque;
 import java.util.Collections;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Optional;
 import java.util.Queue;
@@ -265,9 +264,7 @@ public class FetchCollector<K, V> {
         final FetchResponseData.PartitionData partition = completedFetch.partitionData;
         log.trace("Preparing to read {} bytes of data for partition {} with offset {}",
                 FetchResponse.recordsSize(partition), tp, position);
-        Iterator<? extends RecordBatch> batches = FetchResponse.recordsOrFail(partition).batches().iterator();
-
-        if (!batches.hasNext() && FetchResponse.recordsSize(partition) > 0) {
+        if (FetchResponse.recordsOrFail(partition).firstBatch().isEmpty() && FetchResponse.recordsSize(partition) > 0) {
             // This should not happen with brokers that support FetchRequest/Response V4 or higher (i.e. KIP-74)
             throw new KafkaException("Failed to make progress reading messages at " + tp + "=" +
                     fetchOffset + ". Received a non-empty fetch response from the server, but no " +

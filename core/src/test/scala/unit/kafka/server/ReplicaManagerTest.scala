@@ -844,7 +844,7 @@ class ReplicaManagerTest {
         isolationLevel = IsolationLevel.READ_COMMITTED)
       var fetchData = consumerFetchResult.assertFired
       assertEquals(Errors.NONE, fetchData.error)
-      assertTrue(fetchData.records.batches.asScala.isEmpty)
+      assertTrue(fetchData.records.firstBatch.isEmpty)
       assertEquals(OptionalLong.of(0), fetchData.lastStableOffset)
       assertEquals(Optional.of(Collections.emptyList()), fetchData.abortedTransactions)
 
@@ -862,7 +862,7 @@ class ReplicaManagerTest {
 
       fetchData = consumerFetchResult.assertFired
       assertEquals(Errors.NONE, fetchData.error)
-      assertTrue(fetchData.records.batches.asScala.isEmpty)
+      assertTrue(fetchData.records.firstBatch.isEmpty)
       assertEquals(OptionalLong.of(0), fetchData.lastStableOffset)
       assertEquals(Optional.of(Collections.emptyList()), fetchData.abortedTransactions)
 
@@ -884,7 +884,7 @@ class ReplicaManagerTest {
 
       fetchData = consumerFetchResult.assertFired
       assertEquals(Errors.NONE, fetchData.error)
-      assertTrue(fetchData.records.batches.asScala.isEmpty)
+      assertTrue(fetchData.records.firstBatch.isEmpty)
 
       // fetch as follower to advance the high watermark
       fetchPartitionAsFollower(
@@ -1021,7 +1021,7 @@ class ReplicaManagerTest {
       )
       val followerFetchData = followerFetchResult.assertFired
       assertEquals(Errors.NONE, followerFetchData.error, "Should not give an exception")
-      assertTrue(followerFetchData.records.batches.iterator.hasNext, "Should return some data")
+      assertTrue(followerFetchData.records.firstBatch.isPresent, "Should return some data")
 
       // Consumers are not allowed to consume above the high watermark. However, since the
       // high watermark could be stale at the time of the request, we do not return an out of
@@ -1233,7 +1233,7 @@ class ReplicaManagerTest {
         assertEquals(0, tp0Status.get.highWatermark)
         assertEquals(OptionalLong.of(0), tp0Status.get.lastStableOffset)
         assertEquals(Errors.NONE, tp0Status.get.error)
-        assertTrue(tp0Status.get.records.batches.iterator.hasNext)
+        assertTrue(tp0Status.get.records.firstBatch.isPresent)
 
         // Replica 1 is not a valid replica for partition 1
         val tp1Status = responseStatusMap.get(tidp1)

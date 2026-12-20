@@ -54,7 +54,7 @@ import java.util.Random;
 
 import static org.apache.kafka.server.TestUtils.awaitLeaderChange;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @ClusterTestDefaults(
     types = {Type.KRAFT},
@@ -191,9 +191,9 @@ public class LogOffsetTest {
                 FetchRequest.INVALID_LOG_START_OFFSET, 300 * 1024, Optional.empty()))
         ).build();
         FetchResponse fetchResponse = sendFetchRequest(fetchRequest);
-        assertFalse(FetchResponse.recordsOrFail(
+        assertTrue(FetchResponse.recordsOrFail(
             fetchResponse.responseData(topicNames, ApiKeys.FETCH.latestVersion()).get(topicPartition))
-                .batches().iterator().hasNext());
+                .firstBatch().isEmpty());
     }
 
     @ClusterTest
