@@ -22,7 +22,6 @@ import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.protocol.Readable;
 
-import java.util.EnumMap;
 import java.util.Map;
 
 public class UnregisterControllerResponse extends AbstractResponse {
@@ -50,11 +49,7 @@ public class UnregisterControllerResponse extends AbstractResponse {
 
     @Override
     public Map<Errors, Integer> errorCounts() {
-        Map<Errors, Integer> errorCounts = new EnumMap<>(Errors.class);
-        if (data.errorCode() != 0) {
-            errorCounts.put(Errors.forCode(data.errorCode()), 1);
-        }
-        return errorCounts;
+        return errorCounts(Errors.forCode(data.errorCode()));
     }
 
     public static UnregisterControllerResponse parse(Readable readable, short version) {
