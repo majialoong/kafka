@@ -34,6 +34,7 @@ import org.apache.kafka.server.authorizer.AclDeleteResult;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -77,7 +78,14 @@ public class DeleteAclsResponse extends AbstractResponse {
 
     @Override
     public Map<Errors, Integer> errorCounts() {
-        return errorCounts(filterResults().stream().map(r -> Errors.forCode(r.errorCode())));
+        Map<Errors, Integer> counts = new EnumMap<>(Errors.class);
+        for (DeleteAclsFilterResult filter : filterResults()) {
+            updateErrorCounts(counts, Errors.forCode(filter.errorCode()));
+            for (DeleteAclsMatchingAcl acl : filter.matchingAcls()) {
+                updateErrorCounts(counts, Errors.forCode(acl.errorCode()));
+            }
+        }
+        return counts;
     }
 
     public static DeleteAclsResponse parse(Readable readable, short version) {

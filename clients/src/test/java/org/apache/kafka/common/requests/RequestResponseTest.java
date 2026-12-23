@@ -996,12 +996,48 @@ public class RequestResponseTest {
             new DescribeUserScramCredentialsRequestData().setUsers(null)).build();
         checkRequest(request);
 
-        var response = request.getErrorResponse(unknownServerException);
-        checkResponse(response, request.version());
-
+        var response = checkErrorResponse(request, unknownServerException);
         assertEquals(new DescribeUserScramCredentialsResponseData()
             .setErrorCode(Errors.UNKNOWN_SERVER_ERROR.code())
             .setErrorMessage(null), response.data());
+    }
+
+    @Test
+    public void testDescribeUserScramCredentialsCountsRepeatedError() {
+        var request = createDescribeUserScramCredentialsRequest(ApiKeys.DESCRIBE_USER_SCRAM_CREDENTIALS.latestVersion());
+        var error = Errors.CLUSTER_AUTHORIZATION_FAILED;
+        var response = request.getErrorResponse(error.exception());
+
+        assertEquals(Map.of(error, 2), response.errorCounts());
+    }
+
+    @Test
+    public void testDescribeUserScramCredentialsErrorCountsWithMissingUser() {
+        var result = new DescribeUserScramCredentialsResponseData.DescribeUserScramCredentialsResult()
+            .setUser("missing")
+            .setErrorCode(Errors.RESOURCE_NOT_FOUND.code());
+        var data = new DescribeUserScramCredentialsResponseData().setResults(List.of(result));
+        var response = new DescribeUserScramCredentialsResponse(data);
+
+        assertEquals(Map.of(Errors.NONE, 1, Errors.RESOURCE_NOT_FOUND, 1), response.errorCounts());
+    }
+
+    @Test
+    public void testMetadataCountsRepeatedErrorByVersion() {
+        var topics = List.of("topic");
+        var error = Errors.UNKNOWN_SERVER_ERROR;
+        var v12 = createMetadataRequest((short) 12, topics).getErrorResponse(error.exception());
+        var v13 = createMetadataRequest((short) 13, topics).getErrorResponse(error.exception());
+
+        assertEquals(Map.of(error, 1), v12.errorCounts());
+        assertEquals(Map.of(error, 2), v13.errorCounts());
+    }
+
+    @Test
+    public void testAssignReplicasToDirsCountsPartitionErrors() {
+        var response = createAssignReplicasToDirsResponse();
+
+        assertEquals(Map.of(Errors.NONE, 3, Errors.UNKNOWN_TOPIC_OR_PARTITION, 1), response.errorCounts());
     }
 
     private ApiVersionsResponse defaultApiVersionsResponse() {
@@ -1070,13 +1106,14 @@ public class RequestResponseTest {
         assertEquals(2, createAlterPartitionReassignmentsResponse().errorCounts().get(Errors.NONE));
         assertEquals(1, createAlterReplicaLogDirsResponse().errorCounts().get(Errors.NONE));
         assertEquals(1, createApiVersionResponse().errorCounts().get(Errors.NONE));
+        assertEquals(3, createAssignReplicasToDirsResponse().errorCounts().get(Errors.NONE));
         assertEquals(1, createBrokerHeartbeatResponse().errorCounts().get(Errors.NONE));
         assertEquals(1, createBrokerRegistrationResponse().errorCounts().get(Errors.NONE));
         assertEquals(2, createCreateAclsResponse().errorCounts().get(Errors.NONE));
         assertEquals(1, createCreatePartitionsResponse().errorCounts().get(Errors.NONE));
         assertEquals(1, createCreateTokenResponse().errorCounts().get(Errors.NONE));
         assertEquals(1, createCreateTopicResponse().errorCounts().get(Errors.NONE));
-        assertEquals(1, createDeleteAclsResponse().errorCounts().get(Errors.NONE));
+        assertEquals(3, createDeleteAclsResponse().errorCounts().get(Errors.NONE));
         assertEquals(1, createDeleteGroupsResponse().errorCounts().get(Errors.NONE));
         assertEquals(1, createDeleteTopicsResponse().errorCounts().get(Errors.NONE));
         assertEquals(1, createDescribeAclsResponse().errorCounts().get(Errors.NONE));
@@ -1085,6 +1122,7 @@ public class RequestResponseTest {
         assertEquals(1, createDescribeGroupResponse().errorCounts().get(Errors.NONE));
         assertEquals(2, createDescribeLogDirsResponse().errorCounts().get(Errors.NONE));
         assertEquals(1, createDescribeTokenResponse(DESCRIBE_DELEGATION_TOKEN.latestVersion()).errorCounts().get(Errors.NONE));
+        assertEquals(2, createDescribeUserScramCredentialsResponse().errorCounts().get(Errors.NONE));
         assertEquals(2, createElectLeadersResponse().errorCounts().get(Errors.NONE));
         assertEquals(1, createEndTxnResponse().errorCounts().get(Errors.NONE));
         assertEquals(1, createExpireTokenResponse().errorCounts().get(Errors.NONE));
@@ -1099,7 +1137,8 @@ public class RequestResponseTest {
         assertEquals(1, createListGroupsResponse(LIST_GROUPS.latestVersion()).errorCounts().get(Errors.NONE));
         assertEquals(1, createListOffsetResponse(LIST_OFFSETS.latestVersion()).errorCounts().get(Errors.NONE));
         assertEquals(1, createListPartitionReassignmentsResponse().errorCounts().get(Errors.NONE));
-        assertEquals(3, createMetadataResponse().errorCounts().get(Errors.NONE));
+        assertEquals(3, createMetadataResponse((short) 12).errorCounts().get(Errors.NONE));
+        assertEquals(4, createMetadataResponse((short) 13).errorCounts().get(Errors.NONE));
         assertEquals(1, createOffsetCommitResponse().errorCounts().get(Errors.NONE));
         assertEquals(2, createOffsetDeleteResponse().errorCounts().get(Errors.NONE));
         assertEquals(3, createOffsetFetchResponse(OFFSET_FETCH.latestVersion()).errorCounts().get(Errors.NONE));
@@ -1218,7 +1257,7 @@ public class RequestResponseTest {
             case PRODUCE: return createProduceResponse();
             case FETCH: return createFetchResponse(version);
             case LIST_OFFSETS: return createListOffsetResponse(version);
-            case METADATA: return createMetadataResponse();
+            case METADATA: return createMetadataResponse(version);
             case OFFSET_COMMIT: return createOffsetCommitResponse();
             case OFFSET_FETCH: return createOffsetFetchResponse(version);
             case FIND_COORDINATOR: return createFindCoordinatorResponse(version);
@@ -2128,7 +2167,7 @@ public class RequestResponseTest {
         }
     }
 
-    private void checkErrorResponse(AbstractRequest req, Throwable e) {
+    private AbstractResponse checkErrorResponse(AbstractRequest req, Throwable e) {
         AbstractResponse response = req.getErrorResponse(e);
         checkResponse(response, req.version());
         Errors error = Errors.forException(e);
@@ -2141,6 +2180,7 @@ public class RequestResponseTest {
             assertFalse(responseStr.contains(e.getMessage()),
                     String.format("Unknown message included in response for %s: %s ", req.apiKey(), responseStr));
         }
+        return response;
     }
 
     private void checkRequest(AbstractRequest req) {
@@ -2551,7 +2591,7 @@ public class RequestResponseTest {
         return new MetadataRequest.Builder(topics, true).build(version);
     }
 
-    private MetadataResponse createMetadataResponse() {
+    private MetadataResponse createMetadataResponse(short version) {
         Node node = new Node(1, "host1", 1001);
         List<Integer> replicas = singletonList(node.id());
         List<Integer> isr = singletonList(node.id());
@@ -2569,7 +2609,7 @@ public class RequestResponseTest {
                     new TopicPartition("topic3", 0), Optional.empty(),
                     Optional.empty(), replicas, isr, offlineReplicas))));
 
-        return RequestTestUtils.metadataResponse(singletonList(node), null, MetadataResponse.NO_CONTROLLER_ID, allTopicMetadata);
+        return RequestTestUtils.metadataResponse(singletonList(node), null, MetadataResponse.NO_CONTROLLER_ID, allTopicMetadata, version);
     }
 
     private OffsetCommitRequest createOffsetCommitRequest(short version) {

@@ -58,19 +58,22 @@ public class MetadataResponse extends AbstractResponse {
     public static final int NO_CONTROLLER_ID = -1;
     public static final int NO_LEADER_ID = -1;
     public static final int AUTHORIZED_OPERATIONS_OMITTED = Integer.MIN_VALUE;
+    private static final short TOP_LEVEL_ERROR_MIN_VERSION = 13;
 
     private final MetadataResponseData data;
     private volatile Holder holder;
     private final boolean hasReliableLeaderEpochs;
+    private final boolean hasTopLevelErrorCode;
 
     public MetadataResponse(MetadataResponseData data, short version) {
-        this(data, hasReliableLeaderEpochs(version));
+        this(data, version, hasReliableLeaderEpochs(version));
     }
 
-    MetadataResponse(MetadataResponseData data, boolean hasReliableLeaderEpochs) {
+    MetadataResponse(MetadataResponseData data, short version, boolean hasReliableLeaderEpochs) {
         super(ApiKeys.METADATA);
         this.data = data;
         this.hasReliableLeaderEpochs = hasReliableLeaderEpochs;
+        this.hasTopLevelErrorCode = version >= TOP_LEVEL_ERROR_MIN_VERSION;
     }
 
     @Override
@@ -127,6 +130,9 @@ public class MetadataResponse extends AbstractResponse {
     @Override
     public Map<Errors, Integer> errorCounts() {
         Map<Errors, Integer> errorCounts = new EnumMap<>(Errors.class);
+        if (hasTopLevelErrorCode) {
+            updateErrorCounts(errorCounts, topLevelError());
+        }
         data.topics().forEach(metadata -> {
             metadata.partitions().forEach(p -> updateErrorCounts(errorCounts, Errors.forCode(p.errorCode())));
             updateErrorCounts(errorCounts, Errors.forCode(metadata.errorCode()));
@@ -281,8 +287,7 @@ public class MetadataResponse extends AbstractResponse {
     }
 
     public static MetadataResponse parse(Readable readable, short version) {
-        return new MetadataResponse(new MetadataResponseData(readable, version),
-            hasReliableLeaderEpochs(version));
+        return new MetadataResponse(new MetadataResponseData(readable, version), version);
     }
 
     public static class TopicMetadata {
@@ -484,8 +489,9 @@ public class MetadataResponse extends AbstractResponse {
                                                    int controllerId,
                                                    List<MetadataResponseTopic> topics,
                                                    int clusterAuthorizedOperations) {
-        return prepareResponse(hasReliableLeaderEpochs(version), throttleTimeMs, brokers, clusterId, controllerId,
-                topics, clusterAuthorizedOperations);
+        MetadataResponseData data = prepareResponseData(throttleTimeMs, brokers, clusterId, controllerId,
+            topics, clusterAuthorizedOperations);
+        return new MetadataResponse(data, version);
     }
 
     // Visible for testing
@@ -496,6 +502,17 @@ public class MetadataResponse extends AbstractResponse {
                                                    int controllerId,
                                                    List<MetadataResponseTopic> topics,
                                                    int clusterAuthorizedOperations) {
+        MetadataResponseData data = prepareResponseData(throttleTimeMs, brokers, clusterId, controllerId,
+            topics, clusterAuthorizedOperations);
+        return new MetadataResponse(data, ApiKeys.METADATA.latestVersion(), hasReliableEpoch);
+    }
+
+    private static MetadataResponseData prepareResponseData(int throttleTimeMs,
+                                                            Collection<Node> brokers,
+                                                            String clusterId,
+                                                            int controllerId,
+                                                            List<MetadataResponseTopic> topics,
+                                                            int clusterAuthorizedOperations) {
         MetadataResponseData responseData = new MetadataResponseData();
         responseData.setThrottleTimeMs(throttleTimeMs);
         brokers.forEach(broker ->
@@ -511,7 +528,7 @@ public class MetadataResponse extends AbstractResponse {
         responseData.setClusterAuthorizedOperations(clusterAuthorizedOperations);
 
         topics.forEach(topicMetadata -> responseData.topics().add(topicMetadata));
-        return new MetadataResponse(responseData, hasReliableEpoch);
+        return responseData;
     }
 
 }

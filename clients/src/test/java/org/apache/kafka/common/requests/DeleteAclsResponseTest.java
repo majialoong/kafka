@@ -22,11 +22,14 @@ import org.apache.kafka.common.acl.AclPermissionType;
 import org.apache.kafka.common.message.DeleteAclsResponseData;
 import org.apache.kafka.common.message.DeleteAclsResponseData.DeleteAclsFilterResult;
 import org.apache.kafka.common.message.DeleteAclsResponseData.DeleteAclsMatchingAcl;
+import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.protocol.Readable;
 import org.apache.kafka.common.resource.PatternType;
 import org.apache.kafka.common.resource.ResourceType;
 
 import org.junit.jupiter.api.Test;
+
+import java.util.Map;
 
 import static java.util.Arrays.asList;
 import static java.util.Collections.singletonList;
@@ -87,6 +90,16 @@ public class DeleteAclsResponseTest {
             new DeleteAclsResponseData()
                 .setThrottleTimeMs(10)
                 .setFilterResults(singletonList(UNKNOWN_RESPONSE))));
+    }
+
+    @Test
+    public void shouldCountFilterAndMatchingAclErrors() {
+        var failedAcl = LITERAL_ACL2.duplicate().setErrorCode(Errors.UNKNOWN_SERVER_ERROR.code());
+        var filter = new DeleteAclsFilterResult().setMatchingAcls(asList(LITERAL_ACL1, failedAcl));
+        var failedFilter = new DeleteAclsFilterResult().setErrorCode(Errors.SECURITY_DISABLED.code());
+        var response = new DeleteAclsResponse(new DeleteAclsResponseData().setFilterResults(asList(filter, failedFilter)));
+
+        assertEquals(Map.of(Errors.NONE, 2, Errors.UNKNOWN_SERVER_ERROR, 1, Errors.SECURITY_DISABLED, 1), response.errorCounts());
     }
 
     @Test

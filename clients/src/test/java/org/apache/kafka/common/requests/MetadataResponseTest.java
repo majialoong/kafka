@@ -21,14 +21,28 @@ import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.message.MetadataResponseData;
 import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.Errors;
+import org.apache.kafka.common.utils.annotation.ApiKeyVersionsSource;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+
+import java.util.Map;
 
 import static java.util.Collections.emptyList;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
 public class MetadataResponseTest {
+
+    @ParameterizedTest
+    @ApiKeyVersionsSource(apiKey = ApiKeys.METADATA, fromVersion = 1)
+    void testTopLevelErrorCounts(short version) {
+        var request = MetadataRequest.Builder.allTopics().build(version);
+        var response = request.getErrorResponse(Errors.UNKNOWN_SERVER_ERROR.exception());
+        Map<Errors, Integer> expected = version >= 13 ? Map.of(Errors.UNKNOWN_SERVER_ERROR, 1) : Map.of();
+        assertEquals(expected, response.errorCounts());
+        assertEquals(expected, MetadataResponse.parse(response.serialize(version), version).errorCounts());
+    }
 
     @Test
     void buildClusterTest() {

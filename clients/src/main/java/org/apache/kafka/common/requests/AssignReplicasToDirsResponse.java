@@ -21,6 +21,7 @@ import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.protocol.Readable;
 
+import java.util.EnumMap;
 import java.util.Map;
 
 public class AssignReplicasToDirsResponse extends AbstractResponse {
@@ -39,7 +40,16 @@ public class AssignReplicasToDirsResponse extends AbstractResponse {
 
     @Override
     public Map<Errors, Integer> errorCounts() {
-        return Map.of(Errors.forCode(data.errorCode()), 1);
+        Map<Errors, Integer> counts = new EnumMap<>(Errors.class);
+        updateErrorCounts(counts, Errors.forCode(data.errorCode()));
+        for (AssignReplicasToDirsResponseData.DirectoryData directory : data.directories()) {
+            for (AssignReplicasToDirsResponseData.TopicData topic : directory.topics()) {
+                for (AssignReplicasToDirsResponseData.PartitionData partition : topic.partitions()) {
+                    updateErrorCounts(counts, Errors.forCode(partition.errorCode()));
+                }
+            }
+        }
+        return counts;
     }
 
     @Override

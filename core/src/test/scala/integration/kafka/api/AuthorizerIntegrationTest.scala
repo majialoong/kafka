@@ -2878,7 +2878,7 @@ class AuthorizerIntegrationTest extends AbstractAuthorizerIntegrationTest {
   def testClusterId(): Unit = {
     val request = new requests.MetadataRequest.Builder(java.util.List.of, false).build()
     val response = connectAndReceive[MetadataResponse](request)
-    assertEquals(util.Map.of, response.errorCounts)
+    assertEquals(util.Map.of(Errors.NONE, 1), response.errorCounts)
     assertFalse(response.clusterId.isEmpty, "Cluster id not returned")
   }
 
