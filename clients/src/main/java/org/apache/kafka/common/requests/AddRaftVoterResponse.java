@@ -49,11 +49,7 @@ public class AddRaftVoterResponse extends AbstractResponse {
 
     @Override
     public Map<Errors, Integer> errorCounts() {
-        if (data.errorCode() != Errors.NONE.code()) {
-            return Map.of(Errors.forCode(data.errorCode()), 1);
-        } else {
-            return Map.of();
-        }
+        return errorCounts(Errors.forCode(data.errorCode()));
     }
 
     public static AddRaftVoterResponse parse(Readable readable, short version) {

@@ -1057,6 +1057,25 @@ public class RequestResponseTest {
         assertNull(result.errorMessage());
     }
 
+    @Test
+    public void testDescribeShareGroupOffsetsCountsSuccessfulGroupWithoutTopics() {
+        var group = new DescribeShareGroupOffsetsResponseData.DescribeShareGroupOffsetsResponseGroup()
+            .setGroupId("group");
+        var response = new DescribeShareGroupOffsetsResponse(new DescribeShareGroupOffsetsResponseData()
+            .setGroups(List.of(group)));
+
+        assertEquals(Map.of(Errors.NONE, 1), response.errorCounts());
+        assertFalse(response.hasGroupError("group"));
+    }
+
+    @Test
+    public void testDescribeShareGroupOffsetsCountsRepeatedGroupErrors() {
+        var error = Errors.GROUP_AUTHORIZATION_FAILED;
+        var response = new DescribeShareGroupOffsetsResponse(0, List.of("group", "group"), error.exception());
+
+        assertEquals(Map.of(error, 2), response.errorCounts());
+    }
+
     /**
      * Check that all error codes in the response get included in {@link AbstractResponse#errorCounts()}.
      */
@@ -1065,6 +1084,7 @@ public class RequestResponseTest {
         assertEquals(1, createAddOffsetsToTxnResponse().errorCounts().get(Errors.NONE));
         assertEquals(1, createAddPartitionsToTxnResponse((short) 3).errorCounts().get(Errors.NONE));
         assertEquals(2, createAddPartitionsToTxnResponse((short) 4).errorCounts().get(Errors.NONE));
+        assertEquals(1, createAddRaftVoterResponse().errorCounts().get(Errors.NONE));
         assertEquals(1, createAlterClientQuotasResponse().errorCounts().get(Errors.NONE));
         assertEquals(1, createAlterConfigsResponse().errorCounts().get(Errors.NONE));
         assertEquals(2, createAlterPartitionReassignmentsResponse().errorCounts().get(Errors.NONE));
@@ -1084,11 +1104,13 @@ public class RequestResponseTest {
         assertEquals(2, createDescribeConfigsResponse(DESCRIBE_CONFIGS.latestVersion()).errorCounts().get(Errors.NONE));
         assertEquals(1, createDescribeGroupResponse().errorCounts().get(Errors.NONE));
         assertEquals(2, createDescribeLogDirsResponse().errorCounts().get(Errors.NONE));
+        assertEquals(2, createDescribeShareGroupOffsetsResponse().errorCounts().get(Errors.NONE));
         assertEquals(1, createDescribeTokenResponse(DESCRIBE_DELEGATION_TOKEN.latestVersion()).errorCounts().get(Errors.NONE));
         assertEquals(2, createElectLeadersResponse().errorCounts().get(Errors.NONE));
         assertEquals(1, createEndTxnResponse().errorCounts().get(Errors.NONE));
         assertEquals(1, createExpireTokenResponse().errorCounts().get(Errors.NONE));
         assertEquals(3, createFetchResponse(123).errorCounts().get(Errors.NONE));
+        assertEquals(2, createFetchSnapshotResponse().errorCounts().get(Errors.NONE));
         assertEquals(1, createFindCoordinatorResponse(FIND_COORDINATOR.oldestVersion()).errorCounts().get(Errors.NONE));
         assertEquals(1, createFindCoordinatorResponse(FIND_COORDINATOR.latestVersion()).errorCounts().get(Errors.NONE));
         assertEquals(1, createHeartBeatResponse().errorCounts().get(Errors.NONE));
@@ -1104,11 +1126,15 @@ public class RequestResponseTest {
         assertEquals(2, createOffsetDeleteResponse().errorCounts().get(Errors.NONE));
         assertEquals(3, createOffsetFetchResponse(OFFSET_FETCH.latestVersion()).errorCounts().get(Errors.NONE));
         assertEquals(1, createProduceResponse().errorCounts().get(Errors.NONE));
+        assertEquals(1, createRemoveRaftVoterResponse().errorCounts().get(Errors.NONE));
         assertEquals(1, createRenewTokenResponse().errorCounts().get(Errors.NONE));
         assertEquals(1, createSaslAuthenticateResponse().errorCounts().get(Errors.NONE));
         assertEquals(1, createSaslHandshakeResponse().errorCounts().get(Errors.NONE));
         assertEquals(1, createSyncGroupResponse(SYNC_GROUP.latestVersion()).errorCounts().get(Errors.NONE));
         assertEquals(1, createTxnOffsetCommitResponse().errorCounts().get(Errors.NONE));
+        assertEquals(1, createUnregisterBrokerResponse().errorCounts().get(Errors.NONE));
+        assertEquals(1, createUnregisterControllerResponse().errorCounts().get(Errors.NONE));
+        assertEquals(1, createUpdateRaftVoterResponse().errorCounts().get(Errors.NONE));
         assertEquals(1, createWriteTxnMarkersResponse().errorCounts().get(Errors.NONE));
         assertEquals(1, createShareGroupHeartbeatResponse().errorCounts().get(Errors.NONE));
         assertEquals(1, createShareGroupDescribeResponse().errorCounts().get(Errors.NONE));

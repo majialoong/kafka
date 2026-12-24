@@ -78,8 +78,8 @@ public class DescribeShareGroupOffsetsResponse extends AbstractResponse {
     @Override
     public Map<Errors, Integer> errorCounts() {
         Map<Errors, Integer> counts = new EnumMap<>(Errors.class);
-        groupLevelErrors.values().forEach(exception -> updateErrorCounts(counts, Errors.forException(exception)));
         for (DescribeShareGroupOffsetsResponseGroup group : data.groups()) {
+            updateErrorCounts(counts, Errors.forCode(group.errorCode()));
             group.topics().forEach(topic ->
                 topic.partitions().forEach(partition ->
                     updateErrorCounts(counts, Errors.forCode(partition.errorCode()))));

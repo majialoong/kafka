@@ -38,15 +38,11 @@ public final class FetchSnapshotResponse extends AbstractResponse {
     public Map<Errors, Integer> errorCounts() {
         Map<Errors, Integer> errors = new EnumMap<>(Errors.class);
 
-        Errors topLevelError = Errors.forCode(data.errorCode());
-        if (topLevelError != Errors.NONE) {
-            errors.put(topLevelError, 1);
-        }
+        updateErrorCounts(errors, Errors.forCode(data.errorCode()));
 
         for (FetchSnapshotResponseData.TopicSnapshot topicResponse : data.topics()) {
             for (FetchSnapshotResponseData.PartitionSnapshot partitionResponse : topicResponse.partitions()) {
-                errors.compute(Errors.forCode(partitionResponse.errorCode()),
-                    (error, count) -> count == null ? 1 : count + 1);
+                updateErrorCounts(errors, Errors.forCode(partitionResponse.errorCode()));
             }
         }
 
